@@ -1,0 +1,46 @@
+# Python virtual environment
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+secrets.json
+credentials.json
+
+# Angel One historical cache
+angel_one_cache/
+
+# Paper trading data
+angel_one_paper/
+live_paper_trading/
+nifty_stream_candles/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Wallet and trade history
+wallet.json
+paper_trades.csv
+
+# Logs
+logs/
+*.log
+
+# VS Code settings
+.vscode/
+
+# System files
+.DS_Store
+Thumbs.db

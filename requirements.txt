@@ -1,0 +1,14 @@
+Flask
+gunicorn
+smartapi-python
+websocket-client
+pyotp
+pandas
+numpy
+requests
+logzero
+ijson
+pycryptodome
+psycopg[binary]
+tzdata
+python-dotenv
