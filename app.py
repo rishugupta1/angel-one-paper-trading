@@ -111,15 +111,17 @@ def security_headers(response):
 
 
 # ==========================================
-# HEALTH CHECK
+# HEALTH CHECK - RENDER KEEP ALIVE
 # ==========================================
 
-@app.route("/health")
+@app.route("/health", methods=["GET", "HEAD"])
 def health():
 
-    return jsonify({"status": "ok"})
-
-
+    return jsonify({
+        "status": "ok",
+        "service": "angel-one-paper-trading",
+        "mode": "paper"
+    }), 200
 # ==========================================
 # LIVE DATA API
 # ==========================================
