@@ -1,5 +1,6 @@
 # =========================================
 # ANGEL ONE API & WEBSOCKET ENGINE
+# WITH LIVE STRATEGY MONITOR
 # =========================================
 
 import re
@@ -31,7 +32,7 @@ from strategy import (
 
 
 # =========================================
-# 01. GENERAL SETTINGS
+# CONFIGURATION
 # =========================================
 
 logzero.loglevel(logging.CRITICAL)
@@ -46,9 +47,15 @@ INSTRUMENT_URL = (
 BAR_DURATION = pd.Timedelta(minutes=5)
 
 RECONNECT_COOLDOWN = 300
+
 STABLE_FEED_SECONDS = 120
+
 RECOVERY_DELAY = 120
 
+
+# =========================================
+# CURRENT IST TIME
+# =========================================
 
 def now_ist():
 
@@ -56,7 +63,7 @@ def now_ist():
 
 
 # =========================================
-# 02. SAFE ERROR LOGGING
+# SAFE ERROR MESSAGES
 # =========================================
 
 def safe_error(value):
@@ -71,8 +78,7 @@ def safe_error(value):
     if match:
         return match.group(0)
 
-    for word, label in (
-
+    errors = [
         ("429", "RATE_LIMIT"),
         ("401", "UNAUTHORIZED"),
         ("403", "FORBIDDEN"),
@@ -82,8 +88,9 @@ def safe_error(value):
         ("connection reset", "CONNECTION_RESET"),
         ("closed", "CONNECTION_CLOSED"),
         ("reconnect", "RECONNECT_ERROR")
+    ]
 
-    ):
+    for word, label in errors:
 
         if word in text.lower():
             return label
@@ -92,7 +99,222 @@ def safe_error(value):
 
 
 # =========================================
-# 03. ANGEL ONE API CLASS
+# LIVE STRATEGY SIGNAL MONITOR - NEW
+# =========================================
+
+def build_entry_monitor(signal, bar_end):
+
+    def check(label, actual, reference, operator):
+
+        actual = float(actual)
+
+        reference = float(reference)
+
+        if not np.isfinite(
+            [actual, reference]
+        ).all():
+
+            raise ValueError(
+                "Indicator value unavailable"
+            )
+
+        matched = (
+            actual > reference
+            if operator == ">"
+            else actual < reference
+        )
+
+        return {
+
+            "label": label,
+
+            "actual": round(actual, 2),
+
+            "reference": round(reference, 2),
+
+            "matched": bool(matched)
+
+        }
+
+
+    # =====================================
+    # BUY CE CONDITIONS
+    # =====================================
+
+    ce = [
+
+        check(
+            "Close > R1",
+            signal["close"],
+            signal["R1"],
+            ">"
+        ),
+
+        check(
+            "Close > Supertrend",
+            signal["close"],
+            signal["Supertrend"],
+            ">"
+        ),
+
+        check(
+            "EMA9 > EMA13",
+            signal["EMA9"],
+            signal["EMA13"],
+            ">"
+        ),
+
+        check(
+            "EMA13 > EMA50",
+            signal["EMA13"],
+            signal["EMA50"],
+            ">"
+        )
+
+    ]
+
+
+    # =====================================
+    # BUY PE CONDITIONS
+    # =====================================
+
+    pe = [
+
+        check(
+            "Close < S1",
+            signal["close"],
+            signal["S1"],
+            "<"
+        ),
+
+        check(
+            "Close < Supertrend",
+            signal["close"],
+            signal["Supertrend"],
+            "<"
+        ),
+
+        check(
+            "EMA9 < EMA13",
+            signal["EMA9"],
+            signal["EMA13"],
+            "<"
+        ),
+
+        check(
+            "EMA13 < EMA50",
+            signal["EMA13"],
+            signal["EMA50"],
+            "<"
+        )
+
+    ]
+
+
+    # =====================================
+    # COUNT MATCHED CONDITIONS
+    # =====================================
+
+    def summarize(checks):
+
+        matched = sum(
+            item["matched"]
+            for item in checks
+        )
+
+        return {
+
+            "matched": matched,
+
+            "not_matched": len(checks) - matched,
+
+            "total": len(checks),
+
+            "checks": checks
+
+        }
+
+
+    ce_result = summarize(ce)
+
+    pe_result = summarize(pe)
+
+
+    # Verify monitor matches original strategy
+
+    if (
+
+        (ce_result["matched"] == 4)
+        != bool(signal["BUY_CE"])
+
+        or
+
+        (pe_result["matched"] == 4)
+        != bool(signal["BUY_PE"])
+
+    ):
+
+        raise ValueError(
+            "Entry monitor differs from strategy"
+        )
+
+
+    if bool(signal["BUY_CE"]):
+
+        entry_signal = "BUY CE"
+
+    elif bool(signal["BUY_PE"]):
+
+        entry_signal = "BUY PE"
+
+    else:
+
+        entry_signal = "NO ENTRY SIGNAL"
+
+
+    return {
+
+        "ready": True,
+
+        "candle_end": str(bar_end),
+
+        "signal": entry_signal,
+
+        "ce": ce_result,
+
+        "pe": pe_result,
+
+        "indicators": {
+
+            name.lower(): round(
+                float(signal[name]), 2
+            )
+
+            for name in (
+
+                "close",
+
+                "EMA9",
+
+                "EMA13",
+
+                "EMA50",
+
+                "Supertrend",
+
+                "R1",
+
+                "S1"
+
+            )
+
+        }
+
+    }
+
+
+# =========================================
+# ANGEL ONE API CLASS
 # =========================================
 
 class AngelAPI:
@@ -142,21 +364,35 @@ class AngelAPI:
 
         self.today = now_ist().normalize()
 
-        self.market_start = self.today + pd.Timedelta(
-            hours=9,
-            minutes=15
+        self.market_start = (
+
+            self.today
+
+            + pd.Timedelta(
+                hours=9,
+                minutes=15
+            )
+
         )
 
-        self.market_end = self.today + pd.Timedelta(
-            hours=15,
-            minutes=30
+        self.market_end = (
+
+            self.today
+
+            + pd.Timedelta(
+                hours=15,
+                minutes=30
+            )
+
         )
 
         self.last_archive_signature = None
 
+        self.last_evaluated_signal = None
+
 
     # =====================================
-    # 04. ANGEL ONE LOGIN
+    # ANGEL ONE LOGIN
     # =====================================
 
     def login(self):
@@ -189,7 +425,9 @@ class AngelAPI:
             session = client.generateSession(
 
                 C.CLIENT_CODE,
+
                 C.PIN,
+
                 totp
 
             )
@@ -234,7 +472,9 @@ class AngelAPI:
             ) from None
 
         self.smart_api = client
+
         self.auth_token = auth
+
         self.feed_token = feed
 
         logger.warning(
@@ -243,11 +483,10 @@ class AngelAPI:
 
 
     # =====================================
-    # 05. HISTORICAL CANDLE REQUEST
+    # HISTORICAL CANDLES
     # =====================================
 
     def fetch_candles(
-
         self,
         exchange,
         token,
@@ -255,7 +494,6 @@ class AngelAPI:
         start,
         end,
         refresh=False
-
     ):
 
         if self.smart_api is None:
@@ -272,13 +510,13 @@ class AngelAPI:
 
             "interval": interval,
 
-            "fromdate": pd.Timestamp(start).strftime(
-                "%Y-%m-%d %H:%M"
-            ),
+            "fromdate": pd.Timestamp(
+                start
+            ).strftime("%Y-%m-%d %H:%M"),
 
-            "todate": pd.Timestamp(end).strftime(
-                "%Y-%m-%d %H:%M"
-            )
+            "todate": pd.Timestamp(
+                end
+            ).strftime("%Y-%m-%d %H:%M")
 
         }
 
@@ -307,8 +545,8 @@ class AngelAPI:
 
             try:
 
-                response = self.smart_api.getCandleData(
-                    params
+                response = (
+                    self.smart_api.getCandleData(params)
                 )
 
             except Exception as exc:
@@ -321,9 +559,7 @@ class AngelAPI:
                 )
 
                 raise RuntimeError(
-
                     "Historical API unavailable: " + code
-
                 ) from None
 
             if (
@@ -342,9 +578,7 @@ class AngelAPI:
                 )
 
                 raise RuntimeError(
-
                     "Historical request rejected: " + code
-
                 )
 
             rows = response.get("data") or []
@@ -352,10 +586,8 @@ class AngelAPI:
             if rows:
 
                 self.storage.put_cache(
-
                     key,
                     rows
-
                 )
 
         if not rows:
@@ -382,6 +614,7 @@ class AngelAPI:
         df["datetime"] = pd.to_datetime(
 
             df["datetime"],
+
             utc=True
 
         ).dt.tz_convert(C.IST)
@@ -389,10 +622,8 @@ class AngelAPI:
         for col in C.OHLC + ["volume"]:
 
             df[col] = pd.to_numeric(
-
                 df[col],
                 errors="coerce"
-
             )
 
         df = df.set_index(
@@ -409,10 +640,13 @@ class AngelAPI:
 
 
     # =====================================
-    # 06. PREVIOUS SESSION PIVOT DATA
+    # PREVIOUS SESSION PIVOTS
     # =====================================
 
-    def load_previous_pivots(self, previous_date):
+    def load_previous_pivots(
+        self,
+        previous_date
+    ):
 
         previous_date = pd.Timestamp(
             previous_date
@@ -421,7 +655,9 @@ class AngelAPI:
         df = self.fetch_candles(
 
             C.EXCHANGE,
+
             C.NIFTY_TOKEN,
+
             "ONE_DAY",
 
             f"{previous_date} 00:00",
@@ -454,13 +690,16 @@ class AngelAPI:
             candle["close"]
         )
 
-        print("Previous Session:", previous_date)
+        print(
+            "Previous Session:",
+            previous_date
+        )
 
         print("Pivot Data Ready")
 
 
     # =====================================
-    # 07. DOWNLOAD OPTION CONTRACTS
+    # LOAD OPTION CONTRACTS
     # =====================================
 
     def load_option_contracts(self):
@@ -482,10 +721,8 @@ class AngelAPI:
             response.raw.decode_content = True
 
             for row in ijson.items(
-
                 response.raw,
                 "item"
-
             ):
 
                 if (
@@ -494,7 +731,8 @@ class AngelAPI:
 
                     and row.get("exch_seg") == "NFO"
 
-                    and row.get("instrumenttype") == "OPTIDX"
+                    and row.get("instrumenttype")
+                    == "OPTIDX"
 
                 ):
 
@@ -518,22 +756,16 @@ class AngelAPI:
 
         ).dt.date
 
-        options["strike_price"] = (
+        options["strike_price"] = pd.to_numeric(
 
-            pd.to_numeric(
+            options["strike"],
 
-                options["strike"],
+            errors="coerce"
 
-                errors="coerce"
-
-            ) / 100
-
-        )
+        ) / 100
 
         options["option_type"] = (
-
             options["symbol"].str[-2:]
-
         )
 
         options = options[
@@ -549,9 +781,9 @@ class AngelAPI:
                 "No active NIFTY option contracts"
             )
 
-        nearest_expiry = options[
-            "expiry_date"
-        ].min()
+        nearest_expiry = (
+            options["expiry_date"].min()
+        )
 
         if (
 
@@ -565,37 +797,45 @@ class AngelAPI:
 
         self.option_contracts = options[
 
-            options["expiry_date"] == nearest_expiry
+            options["expiry_date"]
+            == nearest_expiry
 
         ].copy()
 
         print("Option Contracts Ready")
 
-        print("Nearest Expiry:", nearest_expiry)
+        print(
+            "Nearest Expiry:",
+            nearest_expiry
+        )
 
 
     # =====================================
-    # 08. SELECT ATM CONTRACT
+    # SELECT ATM OPTION CONTRACT
     # =====================================
 
-    def select_contract(self, side, spot_price):
+    def select_contract(
+        self,
+        side,
+        spot_price
+    ):
 
-        strike = get_atm_strike(spot_price)
+        strike = get_atm_strike(
+            spot_price
+        )
 
         match = self.option_contracts[
 
             (
-
                 self.option_contracts["strike_price"]
                 == strike
-
             )
 
-            & (
+            &
 
+            (
                 self.option_contracts["option_type"]
                 == side
-
             )
 
         ]
@@ -611,10 +851,8 @@ class AngelAPI:
         if int(contract["lotsize"]) != C.QUANTITY:
 
             raise RuntimeError(
-
                 "Current exchange lot size differs "
                 "from configured quantity"
-
             )
 
         if contract["expiry_date"] < now_ist().date():
@@ -627,7 +865,7 @@ class AngelAPI:
 
 
     # =====================================
-    # 09. VERIFY EXCHANGE TIME
+    # EXCHANGE TIMESTAMP
     # =====================================
 
     def exchange_time(self, value):
@@ -637,12 +875,10 @@ class AngelAPI:
             value,
 
             (
-
                 int,
                 float,
                 np.integer,
                 np.floating
-
             )
 
         ):
@@ -670,7 +906,15 @@ class AngelAPI:
         return ts
 
 
-    def is_fresh(self, timestamp, max_age):
+    # =====================================
+    # VERIFY FRESH MARKET DATA
+    # =====================================
+
+    def is_fresh(
+        self,
+        timestamp,
+        max_age
+    ):
 
         if timestamp is None:
 
@@ -679,9 +923,7 @@ class AngelAPI:
         now = now_ist()
 
         age = (
-
             now - timestamp
-
         ).total_seconds()
 
         return (
@@ -694,10 +936,13 @@ class AngelAPI:
 
 
     # =====================================
-    # 10. COMPLETED 5-MINUTE CANDLES
+    # VERIFIED COMPLETED CANDLES
     # =====================================
 
-    def get_completed_bars(self, bar_end):
+    def get_completed_bars(
+        self,
+        bar_end
+    ):
 
         with self.lock:
 
@@ -753,10 +998,14 @@ class AngelAPI:
 
 
     # =====================================
-    # 11. VALIDATE RECOVERED DATA
+    # CLEAN RECOVERED CANDLES
     # =====================================
 
-    def clean_recovery(self, frame, cutoff):
+    def clean_recovery(
+        self,
+        frame,
+        cutoff
+    ):
 
         if frame.empty:
 
@@ -773,10 +1022,8 @@ class AngelAPI:
             & (frame.index < self.market_end)
 
             & (
-
                 frame.index
                 == frame.index.floor("5min")
-
             )
 
         ]
@@ -792,7 +1039,14 @@ class AngelAPI:
         return valid_candles(frame)
 
 
-    def combined_candles(self, cutoff):
+    # =====================================
+    # COMBINE RECOVERED & LIVE CANDLES
+    # =====================================
+
+    def combined_candles(
+        self,
+        cutoff
+    ):
 
         with self.lock:
 
@@ -805,16 +1059,13 @@ class AngelAPI:
             ])
 
             return self.clean_recovery(
-
                 frame,
-
                 cutoff
-
             )
 
 
     # =====================================
-    # 12. PRESERVE CANDLES BEFORE DISCONNECT
+    # CLEAR WEBSOCKET FEED
     # =====================================
 
     def clear_feed(self):
@@ -823,14 +1074,16 @@ class AngelAPI:
 
             cutoff = now_ist().floor("5min")
 
-            self.recovered = self.combined_candles(
-                cutoff
+            self.recovered = (
+                self.combined_candles(cutoff)
             )
 
             self.connected = False
+
             self.healthy_since = None
 
             self.last_tick = None
+
             self.first_bar = None
 
             self.bars.clear()
@@ -843,7 +1096,7 @@ class AngelAPI:
 
 
     # =====================================
-    # 13. WEBSOCKET OPEN
+    # WEBSOCKET OPEN
     # =====================================
 
     def on_open(self, wsapp):
@@ -870,9 +1123,7 @@ class AngelAPI:
 
                         "exchangeType": 1,
 
-                        "tokens": [
-                            C.NIFTY_TOKEN
-                        ]
+                        "tokens": [C.NIFTY_TOKEN]
 
                     }
 
@@ -920,23 +1171,23 @@ class AngelAPI:
 
 
     # =====================================
-    # 14. RECEIVE LIVE MARKET DATA
+    # LIVE WEBSOCKET DATA
     # =====================================
 
     def on_data(self, wsapp, message):
 
         try:
 
-            token = str(message["token"])
+            token = str(
+                message["token"]
+            )
 
             exchange = int(
                 message["exchange_type"]
             )
 
             timestamp = self.exchange_time(
-
                 message["exchange_timestamp"]
-
             )
 
             price = float(
@@ -952,11 +1203,8 @@ class AngelAPI:
                 or price <= 0
 
                 or not self.is_fresh(
-
                     timestamp,
-
                     C.WS_GAP_SECONDS
-
                 )
 
             ):
@@ -966,9 +1214,7 @@ class AngelAPI:
             if not (
 
                 self.market_start
-
                 <= timestamp
-
                 < self.market_end
 
             ):
@@ -982,9 +1228,9 @@ class AngelAPI:
                     return
 
 
-                # =============================
-                # NIFTY CANDLE FORMATION
-                # =============================
+                # =========================
+                # NIFTY SPOT DATA
+                # =========================
 
                 if (
 
@@ -1020,28 +1266,22 @@ class AngelAPI:
                         self.healthy_since = None
 
                         self.recovered = (
-
                             self.combined_candles(
-
                                 timestamp.floor("5min")
-
                             )
-
                         )
 
                         self.bars.clear()
 
-                        self.first_bar = timestamp.ceil(
-                            "5min"
+                        self.first_bar = (
+                            timestamp.ceil("5min")
                         )
 
                         self.recovery_pending = True
 
                     self.last_tick = timestamp
 
-                    bucket = timestamp.floor(
-                        "5min"
-                    )
+                    bucket = timestamp.floor("5min")
 
                     if (
 
@@ -1078,19 +1318,13 @@ class AngelAPI:
                     else:
 
                         candle["high"] = max(
-
                             candle["high"],
-
                             price
-
                         )
 
                         candle["low"] = min(
-
                             candle["low"],
-
                             price
-
                         )
 
                         candle["close"] = price
@@ -1098,9 +1332,9 @@ class AngelAPI:
                         candle["last"] = timestamp
 
 
-                # =============================
-                # OPTION PREMIUM
-                # =============================
+                # =========================
+                # LIVE OPTION PREMIUM
+                # =========================
 
                 elif (
 
@@ -1112,9 +1346,7 @@ class AngelAPI:
 
                     trade_time = self.exchange_time(
 
-                        message[
-                            "last_traded_timestamp"
-                        ]
+                        message["last_traded_timestamp"]
 
                     )
 
@@ -1131,9 +1363,7 @@ class AngelAPI:
                     if not (
 
                         self.market_start
-
                         <= trade_time
-
                         < self.market_end
 
                     ):
@@ -1176,7 +1406,7 @@ class AngelAPI:
 
 
     # =====================================
-    # 15. WEBSOCKET ERROR / CLOSE
+    # WEBSOCKET ERROR
     # =====================================
 
     def on_error(self, *args):
@@ -1196,6 +1426,10 @@ class AngelAPI:
         )
 
 
+    # =====================================
+    # WEBSOCKET CLOSE
+    # =====================================
+
     def on_close(self, *args):
 
         self.clear_feed()
@@ -1206,7 +1440,7 @@ class AngelAPI:
 
 
     # =====================================
-    # 16. WEBSOCKET THREAD EXECUTION
+    # SOCKET THREAD
     # =====================================
 
     def run_socket(self):
@@ -1237,7 +1471,7 @@ class AngelAPI:
 
 
     # =====================================
-    # 17. START WEBSOCKET
+    # START WEBSOCKET
     # =====================================
 
     def start_websocket(self):
@@ -1276,7 +1510,9 @@ class AngelAPI:
 
         self.connection_streak += 1
 
-        self.last_connection_attempt = time.monotonic()
+        self.last_connection_attempt = (
+            time.monotonic()
+        )
 
         self.closing = False
 
@@ -1328,7 +1564,7 @@ class AngelAPI:
 
 
     # =====================================
-    # 18. STOP WEBSOCKET
+    # STOP WEBSOCKET
     # =====================================
 
     def stop_websocket(self):
@@ -1367,7 +1603,9 @@ class AngelAPI:
 
                 return False
 
-            self.ws_thread.join(timeout=5)
+            self.ws_thread.join(
+                timeout=5
+            )
 
         stopped = (
 
@@ -1386,16 +1624,14 @@ class AngelAPI:
         else:
 
             logger.warning(
-
                 "Old socket still alive; reconnect blocked"
-
             )
 
         return stopped
 
 
     # =====================================
-    # 19. AUTOMATIC WEBSOCKET RECONNECTION
+    # AUTOMATIC WEBSOCKET RECOVERY
     # =====================================
 
     def service_connection(self):
@@ -1437,8 +1673,6 @@ class AngelAPI:
 
             )
 
-            # Reset retry streak only after stable live data.
-
             if connected and not stale:
 
                 if fresh:
@@ -1474,29 +1708,18 @@ class AngelAPI:
             )
 
         exhausted = (
-
             self.connection_streak >= limit
-
         )
-
-        # Exponential retry delay.
 
         delay = min(
 
             300,
 
-            30 * (
+            30 * 2 ** min(
 
-                2 ** min(
+                4,
 
-                    4,
-
-                    max(
-                        0,
-                        self.connection_streak - 1
-                    )
-
-                )
+                max(0, self.connection_streak - 1)
 
             )
 
@@ -1505,24 +1728,18 @@ class AngelAPI:
         if exhausted:
 
             delay = max(
-
                 delay,
-
                 RECONNECT_COOLDOWN
-
             )
 
         if (
 
             monotonic - self.last_connection_attempt
-
             < delay
 
         ):
 
             return
-
-        # Prevent duplicate WebSocket connections.
 
         if not self.stop_websocket():
 
@@ -1530,16 +1747,12 @@ class AngelAPI:
 
             return
 
-        # Refresh authentication after retry limit and cooldown.
-
         if exhausted:
 
             self.last_connection_attempt = monotonic
 
             logger.warning(
-
                 "WebSocket cooldown completed; refreshing login"
-
             )
 
             try:
@@ -1564,7 +1777,7 @@ class AngelAPI:
 
 
     # =====================================
-    # 20. LOAD SAVED CANDLES
+    # RECOVER SAVED DATABASE CANDLES
     # =====================================
 
     def load_saved_candles(self):
@@ -1579,13 +1792,7 @@ class AngelAPI:
 
             self.recovered = self.clean_recovery(
 
-                pd.concat([
-
-                    self.recovered,
-
-                    saved
-
-                ]),
+                pd.concat([self.recovered, saved]),
 
                 now_ist().floor("5min")
 
@@ -1601,14 +1808,16 @@ class AngelAPI:
 
 
     # =====================================
-    # 21. SAVE VERIFIED CANDLES
+    # SAVE CANDLES TO DATABASE
     # =====================================
 
     def archive_candles(self):
 
         cutoff = now_ist().floor("5min")
 
-        frame = self.combined_candles(cutoff)
+        frame = self.combined_candles(
+            cutoff
+        )
 
         if frame.empty:
 
@@ -1638,10 +1847,14 @@ class AngelAPI:
 
 
     # =====================================
-    # 22. RECOVER MISSING CANDLES
+    # RECOVER MISSING CANDLES
     # =====================================
 
-    def recover_missing(self, frame, bar_end):
+    def recover_missing(
+        self,
+        frame,
+        bar_end
+    ):
 
         expected = pd.date_range(
 
@@ -1664,8 +1877,6 @@ class AngelAPI:
             self.recovery_pending = False
 
             return frame
-
-        # Respect configured recovery request limits.
 
         if (
 
@@ -1698,8 +1909,8 @@ class AngelAPI:
 
         if (
 
-            time.monotonic() - self.last_recovery_attempt
-
+            time.monotonic()
+            - self.last_recovery_attempt
             < RECOVERY_DELAY
 
         ):
@@ -1708,7 +1919,9 @@ class AngelAPI:
 
         self.recovery_requests += 1
 
-        self.last_recovery_attempt = time.monotonic()
+        self.last_recovery_attempt = (
+            time.monotonic()
+        )
 
         try:
 
@@ -1731,13 +1944,7 @@ class AngelAPI:
 
             frame = self.clean_recovery(
 
-                pd.concat([
-
-                    frame,
-
-                    recovered
-
-                ]),
+                pd.concat([frame, recovered]),
 
                 bar_end
 
@@ -1745,7 +1952,9 @@ class AngelAPI:
 
             self.recovery_pending = (
 
-                len(expected.difference(frame.index)) > 0
+                len(
+                    expected.difference(frame.index)
+                ) > 0
 
             )
 
@@ -1758,8 +1967,6 @@ class AngelAPI:
             )
 
         except Exception as exc:
-
-            # Allow another recovery attempt within configured limits.
 
             self.recovery_pending = True
 
@@ -1775,10 +1982,14 @@ class AngelAPI:
 
 
     # =====================================
-    # 23. CONTINUOUS COMPLETED CANDLES
+    # CONTINUOUS VERIFIED CANDLES
     # =====================================
 
-    def continuous_candles(self, frame, bar_end):
+    def continuous_candles(
+        self,
+        frame,
+        bar_end
+    ):
 
         last_open = bar_end - BAR_DURATION
 
@@ -1804,10 +2015,13 @@ class AngelAPI:
 
 
     # =====================================
-    # 24. ORIGINAL STRATEGY SIGNAL
+    # ORIGINAL STRATEGY SIGNAL
     # =====================================
 
-    def get_signal(self, bar_end):
+    def get_signal(
+        self,
+        bar_end
+    ):
 
         if (
 
@@ -1824,9 +2038,7 @@ class AngelAPI:
         ):
 
             raise RuntimeError(
-
                 "NIFTY WebSocket disconnected or stale"
-
             )
 
         frame = self.combined_candles(
@@ -1845,13 +2057,7 @@ class AngelAPI:
 
             self.recovered = self.clean_recovery(
 
-                pd.concat([
-
-                    self.recovered,
-
-                    frame
-
-                ]),
+                pd.concat([self.recovered, frame]),
 
                 bar_end
 
@@ -1872,7 +2078,6 @@ class AngelAPI:
             raise RuntimeError(
 
                 f"Warmup: {len(current)}/"
-
                 f"{C.MIN_WARMUP_CANDLES}"
 
             )
@@ -1894,12 +2099,8 @@ class AngelAPI:
         ]:
 
             raise RuntimeError(
-
                 "Previous session pivot data missing"
-
             )
-
-        # Existing strategy.py logic remains unchanged.
 
         signals = calculate_strategy(
 
@@ -1923,27 +2124,23 @@ class AngelAPI:
 
         if not np.isfinite(
 
-            signal[
+            signal[[
 
-                [
+                "close",
 
-                    "close",
+                "EMA9",
 
-                    "EMA9",
+                "EMA13",
 
-                    "EMA13",
+                "EMA50",
 
-                    "EMA50",
+                "Supertrend",
 
-                    "Supertrend",
+                "R1",
 
-                    "R1",
+                "S1"
 
-                    "S1"
-
-                ]
-
-            ].astype(float)
+            ]].astype(float)
 
         ).all():
 
@@ -1966,26 +2163,35 @@ class AngelAPI:
         ):
 
             raise RuntimeError(
-
                 "Feed became stale during calculation"
-
             )
+
+
+        # Save last actual engine evaluation
+
+        with self.lock:
+
+            self.last_evaluated_signal = {
+
+                "candle_end": str(bar_end),
+
+                "buy_ce": bool(signal["BUY_CE"]),
+
+                "buy_pe": bool(signal["BUY_PE"])
+
+            }
 
         return signal
 
 
     # =====================================
-    # 25. LIVE OPTION PREMIUM
+    # LIVE OPTION PREMIUM
     # =====================================
 
     def get_live_premium(
-
         self,
-
         token,
-
         not_before=None
-
     ):
 
         token = str(token)
@@ -1999,9 +2205,7 @@ class AngelAPI:
                 )
 
             subscribe = (
-
                 token not in self.subscribed_options
-
             )
 
             if subscribe:
@@ -2041,9 +2245,7 @@ class AngelAPI:
                     )
 
                 raise RuntimeError(
-
                     "Option subscription failed"
-
                 ) from None
 
         deadline = (
@@ -2102,27 +2304,29 @@ class AngelAPI:
             time.sleep(0.2)
 
         raise RuntimeError(
-
             "Fresh option premium unavailable"
-
         )
 
 
     # =====================================
-    # 26. LIVE CONNECTION STATUS
+    # LIVE DASHBOARD STATUS - UPDATED
     # =====================================
 
     def get_status(self):
 
+        now = now_ist()
+
         cutoff = min(
 
-            now_ist().floor("5min"),
+            now.floor("5min"),
 
             self.market_end
 
         )
 
-        frame = self.combined_candles(cutoff)
+        frame = self.combined_candles(
+            cutoff
+        )
 
         continuous = self.continuous_candles(
 
@@ -2132,7 +2336,143 @@ class AngelAPI:
 
         )
 
+
+        # =================================
+        # LIVE STRATEGY MONITOR
+        # =================================
+
+        monitor = {
+
+            "ready": False,
+
+            "candle_end": str(cutoff),
+
+            "message": "Waiting for verified candles"
+
+        }
+
+        try:
+
+            if len(continuous) < C.MIN_WARMUP_CANDLES:
+
+                monitor["message"] = (
+
+                    f"Warmup: {len(continuous)}/"
+                    f"{C.MIN_WARMUP_CANDLES}"
+
+                )
+
+            elif (
+
+                len(valid_candles(continuous))
+                != len(continuous)
+
+            ):
+
+                monitor["message"] = (
+                    "Invalid candle data"
+                )
+
+            elif None in [
+
+                self.previous_high,
+
+                self.previous_low,
+
+                self.previous_close
+
+            ]:
+
+                monitor["message"] = (
+                    "Waiting for pivot data"
+                )
+
+            else:
+
+                signals = calculate_strategy(
+
+                    continuous,
+
+                    self.previous_high,
+
+                    self.previous_low,
+
+                    self.previous_close
+
+                )
+
+                if cutoff in signals.index:
+
+                    monitor = build_entry_monitor(
+
+                        signals.loc[cutoff],
+
+                        cutoff
+
+                    )
+
+                else:
+
+                    monitor["message"] = (
+                        "Latest completed candle unavailable"
+                    )
+
+        except Exception as exc:
+
+            monitor = {
+
+                "ready": False,
+
+                "candle_end": str(cutoff),
+
+                "message": (
+
+                    "Signal monitor unavailable: "
+
+                    + type(exc).__name__
+
+                )
+
+            }
+
+
+        # =================================
+        # RETURN DASHBOARD DATA
+        # =================================
+
         with self.lock:
+
+            monitor["feed_fresh"] = bool(
+
+                self.connected
+
+                and self.market_start <= now < self.market_end
+
+                and self.is_fresh(
+
+                    self.last_tick,
+
+                    C.WS_GAP_SECONDS
+
+                )
+
+            )
+
+            monitor["entry_window"] = bool(
+
+                now.date() == self.today.date()
+
+                and C.ENTRY_START
+
+                <= now.floor("min").time()
+
+                <= C.LAST_ENTRY
+
+            )
+
+            monitor["last_evaluated"] = (
+                self.last_evaluated_signal
+            )
 
             return {
 
@@ -2165,6 +2505,9 @@ class AngelAPI:
                     self.recovery_requests,
 
                 "last_socket_error":
-                    self.last_socket_error
+                    self.last_socket_error,
+
+                "entry_monitor":
+                    monitor
 
             }

@@ -572,3 +572,247 @@ def get_locked_profit(peak_profit):
         + steps * LOCK_STEP
 
     )
+# =========================================
+# LIVE ENTRY CONDITION MONITOR
+# =========================================
+
+def build_entry_monitor(signal, bar_end):
+
+    def check(label, actual, reference, operator):
+
+        actual = float(actual)
+
+        reference = float(reference)
+
+        if not np.isfinite([actual, reference]).all():
+
+            raise ValueError(
+                "Indicator value unavailable"
+            )
+
+        if operator == ">":
+
+            matched = actual > reference
+
+        else:
+
+            matched = actual < reference
+
+        return {
+
+            "label": label,
+
+            "actual": round(actual, 2),
+
+            "reference": round(reference, 2),
+
+            "matched": bool(matched)
+
+        }
+
+
+    # =====================================
+    # BUY CE CONDITIONS
+    # =====================================
+
+    ce_checks = [
+
+        check(
+
+            "Close > R1",
+
+            signal["close"],
+
+            signal["R1"],
+
+            ">"
+
+        ),
+
+        check(
+
+            "Close > Supertrend",
+
+            signal["close"],
+
+            signal["Supertrend"],
+
+            ">"
+
+        ),
+
+        check(
+
+            "EMA9 > EMA13",
+
+            signal["EMA9"],
+
+            signal["EMA13"],
+
+            ">"
+
+        ),
+
+        check(
+
+            "EMA13 > EMA50",
+
+            signal["EMA13"],
+
+            signal["EMA50"],
+
+            ">"
+
+        )
+
+    ]
+
+
+    # =====================================
+    # BUY PE CONDITIONS
+    # =====================================
+
+    pe_checks = [
+
+        check(
+
+            "Close < S1",
+
+            signal["close"],
+
+            signal["S1"],
+
+            "<"
+
+        ),
+
+        check(
+
+            "Close < Supertrend",
+
+            signal["close"],
+
+            signal["Supertrend"],
+
+            "<"
+
+        ),
+
+        check(
+
+            "EMA9 < EMA13",
+
+            signal["EMA9"],
+
+            signal["EMA13"],
+
+            "<"
+
+        ),
+
+        check(
+
+            "EMA13 < EMA50",
+
+            signal["EMA13"],
+
+            signal["EMA50"],
+
+            "<"
+
+        )
+
+    ]
+
+
+    # =====================================
+    # COUNT MATCHED CONDITIONS
+    # =====================================
+
+    ce_matched = sum(
+
+        item["matched"]
+
+        for item in ce_checks
+
+    )
+
+    pe_matched = sum(
+
+        item["matched"]
+
+        for item in pe_checks
+
+    )
+
+
+    # =====================================
+    # FINAL SIGNAL STATUS
+    # =====================================
+
+    if bool(signal["BUY_CE"]):
+
+        entry_signal = "BUY CE"
+
+    elif bool(signal["BUY_PE"]):
+
+        entry_signal = "BUY PE"
+
+    else:
+
+        entry_signal = "NO ENTRY SIGNAL"
+
+
+    return {
+
+        "ready": True,
+
+        "candle_end": str(bar_end),
+
+        "signal": entry_signal,
+
+        "ce": {
+
+            "matched": ce_matched,
+
+            "not_matched": 4 - ce_matched,
+
+            "total": 4,
+
+            "checks": ce_checks
+
+        },
+
+        "pe": {
+
+            "matched": pe_matched,
+
+            "not_matched": 4 - pe_matched,
+
+            "total": 4,
+
+            "checks": pe_checks
+
+        },
+
+        "indicators": {
+
+            "close": round(float(signal["close"]), 2),
+
+            "ema9": round(float(signal["EMA9"]), 2),
+
+            "ema13": round(float(signal["EMA13"]), 2),
+
+            "ema50": round(float(signal["EMA50"]), 2),
+
+            "supertrend": round(
+                float(signal["Supertrend"]), 2
+            ),
+
+            "r1": round(float(signal["R1"]), 2),
+
+            "s1": round(float(signal["S1"]), 2)
+
+        }
+
+    }
