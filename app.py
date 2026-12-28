@@ -2,14 +2,14 @@ import os
 import hmac
 import threading
 import atexit
+import logging
 
 from flask import Flask, jsonify, Response, request
-
 from angel_one_paper_vscode import PaperEngine
 
 
 # ==========================================
-# FLASK CONFIGURATION
+# 01. FLASK CONFIGURATION
 # ==========================================
 
 app = Flask(__name__)
@@ -29,7 +29,14 @@ if not DASHBOARD_PASSWORD:
 
 
 # ==========================================
-# PAPER TRADING ENGINE
+# 02. LOGGING CONFIGURATION
+# ==========================================
+
+logger = logging.getLogger("paper_engine")
+
+
+# ==========================================
+# 03. PAPER TRADING ENGINE
 # ==========================================
 
 engine = PaperEngine()
@@ -39,31 +46,72 @@ engine_thread = None
 engine_lock = threading.Lock()
 
 
+# ==========================================
+# 04. ENGINE EXECUTION AND ERROR LOGGING
+# ==========================================
+
+def run_engine():
+
+    logger.warning(
+        "ENGINE THREAD ENTERED"
+    )
+
+    try:
+
+        engine.run_forever()
+
+        logger.warning(
+            "ENGINE run_forever() RETURNED"
+        )
+
+    except Exception:
+
+        logger.exception(
+            "ENGINE CRASH DETECTED"
+        )
+
+    finally:
+
+        logger.warning(
+            "ENGINE THREAD EXITED"
+        )
+
+
+# ==========================================
+# 05. ENGINE STARTUP
+# ==========================================
+
 def start_engine_once():
 
     global engine_thread
 
     with engine_lock:
 
-        if engine_thread is not None:
+        if (
+            engine_thread is not None
+            and engine_thread.is_alive()
+        ):
+
             return
 
         engine_thread = threading.Thread(
-            target=engine.run_forever,
+            target=run_engine,
             daemon=True,
             name="paper-trading-engine"
         )
 
         engine_thread.start()
 
-        print("Paper Trading Engine Started")
+        logger.warning(
+            "Paper Trading Engine Started"
+        )
 
 
 atexit.register(engine.stop)
 
 
 # ==========================================
-# DASHBOARD SECURITY
+# 06. DASHBOARD SECURITY
 # ==========================================
 
 def authorized():
@@ -111,19 +159,32 @@ def security_headers(response):
 
 
 # ==========================================
-# HEALTH CHECK - RENDER KEEP ALIVE
+# 07. HEALTH CHECK - RENDER KEEP ALIVE
 # ==========================================
 
 @app.route("/health", methods=["GET", "HEAD"])
 def health():
 
+    thread_alive = (
+        engine_thread is not None
+        and engine_thread.is_alive()
+    )
+
     return jsonify({
+
         "status": "ok",
+
         "service": "angel-one-paper-trading",
-        "mode": "paper"
+
+        "mode": "paper",
+
+        "engine_thread_alive": thread_alive
+
     }), 200
+
+
 # ==========================================
-# LIVE DATA API
+# 08. LIVE DATA API
 # ==========================================
 
 @app.route("/api/status")
@@ -141,13 +202,19 @@ def api_status():
 
     except Exception:
 
+        logger.exception(
+            "DASHBOARD API ERROR"
+        )
+
         return jsonify({
+
             "error": "Dashboard data unavailable"
+
         }), 503
 
 
 # ==========================================
-# LIVE DASHBOARD HTML
+# 09. LIVE DASHBOARD HTML
 # ==========================================
 
 HTML = """
@@ -327,6 +394,10 @@ HTML = """
     </div>
 
 
+    <!-- ======================================
+         CAPITAL AND PERFORMANCE CARDS
+    ======================================= -->
+
     <div class="grid">
 
         <div class="card">
@@ -392,6 +463,10 @@ HTML = """
     </div>
 
 
+    <!-- ======================================
+         OPEN PAPER POSITION
+    ======================================= -->
+
     <div class="section">
 
         <h2>Open Paper Position</h2>
@@ -405,6 +480,7 @@ HTML = """
             <table>
 
                 <thead>
+
                     <tr>
                         <th>Symbol</th>
                         <th>Side</th>
@@ -415,6 +491,7 @@ HTML = """
                         <th>Live Premium</th>
                         <th>Running P&L</th>
                     </tr>
+
                 </thead>
 
                 <tbody id="position_body"></tbody>
@@ -425,6 +502,10 @@ HTML = """
 
     </div>
 
+
+    <!-- ======================================
+         RECENT TRADE HISTORY
+    ======================================= -->
 
     <div class="section">
 
@@ -467,6 +548,10 @@ HTML = """
 
 <script>
 
+    // ======================================
+    // CURRENCY FORMATTER
+    // ======================================
+
     function money(value) {
 
         if (
@@ -487,6 +572,10 @@ HTML = """
     }
 
 
+    // ======================================
+    // UPDATE TEXT
+    // ======================================
+
     function setText(id, value) {
 
         document.getElementById(id).textContent =
@@ -494,6 +583,10 @@ HTML = """
 
     }
 
+
+    // ======================================
+    // UPDATE PROFIT AND LOSS
+    // ======================================
 
     function setPnl(id, value) {
 
@@ -513,6 +606,10 @@ HTML = """
 
     }
 
+
+    // ======================================
+    // TABLE ROW CREATOR
+    // ======================================
 
     function addRow(table, values, pnlIndex = -1) {
 
@@ -548,6 +645,10 @@ HTML = """
 
     }
 
+
+    // ======================================
+    // UPDATE OPEN POSITION
+    // ======================================
 
     function updatePosition(data) {
 
@@ -590,6 +691,10 @@ HTML = """
 
     }
 
+
+    // ======================================
+    // UPDATE TRADE HISTORY
+    // ======================================
 
     function updateTrades(trades) {
 
@@ -638,6 +743,10 @@ HTML = """
     }
 
 
+    // ======================================
+    // LIVE DASHBOARD REFRESH
+    // ======================================
+
     async function refreshDashboard() {
 
         try {
@@ -659,11 +768,21 @@ HTML = """
 
             const d = await response.json();
 
+
+            // ==============================
+            // MARKET STATUS
+            // ==============================
+
             setText("market", d.market_status);
 
             setText("current_time", d.current_time);
 
             setText("last_tick", d.last_tick);
+
+
+            // ==============================
+            // WEBSOCKET STATUS
+            // ==============================
 
             const socket = document.getElementById(
                 "websocket"
@@ -677,6 +796,11 @@ HTML = """
                 ? "green"
                 : "red";
 
+
+            // ==============================
+            // ENGINE STATUS
+            // ==============================
+
             const engine = document.getElementById(
                 "engine"
             );
@@ -689,6 +813,11 @@ HTML = """
                 ? "green"
                 : "yellow";
 
+
+            // ==============================
+            // WARMUP CANDLES
+            // ==============================
+
             setText(
                 "candles",
                 `${d.completed_candles ?? 0} / ` +
@@ -697,17 +826,32 @@ HTML = """
 
             setText("message", d.engine_message);
 
+
+            // ==============================
+            // CAPITAL MANAGEMENT
+            // ==============================
+
             setText("capital", money(d.initial_capital));
 
             setText("cash", money(d.available_cash));
 
             setText("equity", money(d.equity));
 
+
+            // ==============================
+            // PROFIT AND LOSS
+            // ==============================
+
             setPnl("total_pnl", d.total_pnl);
 
             setPnl("daily_pnl", d.daily_pnl);
 
             setPnl("running_pnl", d.running_pnl);
+
+
+            // ==============================
+            // TRADE PERFORMANCE
+            // ==============================
 
             setText("total_trades", d.total_trades);
 
@@ -725,6 +869,11 @@ HTML = """
                 `${d.trades_today}/${d.max_trades}`
             );
 
+
+            // ==============================
+            // PROFIT LOCKING
+            // ==============================
+
             setText(
                 "locked_profit",
                 d.locked_profit == null
@@ -732,9 +881,19 @@ HTML = """
                     : money(d.locked_profit)
             );
 
+
+            // ==============================
+            // POSITION AND HISTORY
+            // ==============================
+
             updatePosition(d);
 
             updateTrades(d.closed_trades);
+
+
+            // ==============================
+            // LAST UPDATE TIME
+            // ==============================
 
             setText(
                 "last_updated",
@@ -758,6 +917,10 @@ HTML = """
     }
 
 
+    // ======================================
+    // START DASHBOARD
+    // ======================================
+
     refreshDashboard();
 
 </script>
@@ -769,7 +932,7 @@ HTML = """
 
 
 # ==========================================
-# DASHBOARD ROUTE
+# 10. DASHBOARD ROUTE
 # ==========================================
 
 @app.route("/")
@@ -781,19 +944,23 @@ def dashboard():
 
     return HTML
 
+
 # ==========================================
-# START PAPER ENGINE
+# 11. START PAPER ENGINE
 # ==========================================
 
 start_engine_once()
 
+
 # ==========================================
-# SERVER CONFIGURATION
+# 12. SERVER CONFIGURATION
 # ==========================================
 
 if __name__ == "__main__":
 
-    port = int(os.getenv("PORT", "8000"))
+    port = int(
+        os.getenv("PORT", "8000")
+    )
 
     app.run(
         host="0.0.0.0",
