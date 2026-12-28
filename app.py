@@ -81,34 +81,62 @@ def run_engine():
 # 05. ENGINE STARTUP
 # ==========================================
 
+# def start_engine_once():
+
+#     global engine_thread
+
+#     with engine_lock:
+
+#         if (
+#             engine_thread is not None
+#             and engine_thread.is_alive()
+#         ):
+
+#             return
+
+#         engine_thread = threading.Thread(
+#             target=run_engine,
+#             daemon=True,
+#             name="paper-trading-engine"
+#         )
+
+#         engine_thread.start()
+
+#         logger.warning(
+#             "Paper Trading Engine Started"
+#         )
+
+
+# atexit.register(engine.stop)
 def start_engine_once():
 
     global engine_thread
 
     with engine_lock:
 
-        if (
-            engine_thread is not None
-            and engine_thread.is_alive()
-        ):
+        if engine_thread is not None:
 
             return
 
         engine_thread = threading.Thread(
+
             target=run_engine,
+
             daemon=True,
+
             name="paper-trading-engine"
+
         )
 
         engine_thread.start()
 
         logger.warning(
-            "Paper Trading Engine Started"
+
+            "Paper Trading Engine Started | PID: %s",
+
+            os.getpid()
+
         )
-
-
-atexit.register(engine.stop)
-
 
 # ==========================================
 # 06. DASHBOARD SECURITY
@@ -162,12 +190,34 @@ def security_headers(response):
 # 07. HEALTH CHECK - RENDER KEEP ALIVE
 # ==========================================
 
+# @app.route("/health", methods=["GET", "HEAD"])
+# def health():
+
+#     thread_alive = (
+#         engine_thread is not None
+#         and engine_thread.is_alive()
+#     )
+
+#     return jsonify({
+
+#         "status": "ok",
+
+#         "service": "angel-one-paper-trading",
+
+#         "mode": "paper",
+
+#         "engine_thread_alive": thread_alive
+
+#     }), 200
 @app.route("/health", methods=["GET", "HEAD"])
 def health():
 
     thread_alive = (
+
         engine_thread is not None
+
         and engine_thread.is_alive()
+
     )
 
     return jsonify({
@@ -178,10 +228,11 @@ def health():
 
         "mode": "paper",
 
-        "engine_thread_alive": thread_alive
+        "engine_thread_alive": thread_alive,
+
+        "worker_pid": os.getpid()
 
     }), 200
-
 
 # ==========================================
 # 08. LIVE DATA API
@@ -948,23 +999,35 @@ def dashboard():
 # ==========================================
 # 11. START PAPER ENGINE
 # ==========================================
+# ==========================================
+# START ENGINE INSIDE ACTIVE WEB WORKER
+# ==========================================
 
-start_engine_once()
+@app.before_request
+def start_worker_engine():
+    start_engine_once()
 
 
 # ==========================================
-# 12. SERVER CONFIGURATION
+# SERVER CONFIGURATION
 # ==========================================
 
 if __name__ == "__main__":
+
+    start_engine_once()
 
     port = int(
         os.getenv("PORT", "8000")
     )
 
     app.run(
+
         host="0.0.0.0",
+
         port=port,
+
         debug=False,
+
         use_reloader=False
+
     )
