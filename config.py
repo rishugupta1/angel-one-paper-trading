@@ -1,5 +1,6 @@
 # =========================================
-# CONFIGURATION - ANGEL ONE PAPER TRADING
+# ANGEL ONE PAPER TRADING - CONFIGURATION
+# NO LOCAL WARMUP COLLECTION
 # =========================================
 
 import os
@@ -10,7 +11,7 @@ from dotenv import load_dotenv
 
 
 # =========================================
-# 01. LOAD ENVIRONMENT VARIABLES
+# 01. ENVIRONMENT VARIABLES
 # =========================================
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -23,7 +24,7 @@ load_dotenv(
 
 
 # =========================================
-# 02. TRADING MODE
+# 02. PAPER TRADING MODE
 # =========================================
 
 MODE = "PAPER"
@@ -64,7 +65,7 @@ STRIKE_GAP = 50
 
 
 # =========================================
-# 05. ORIGINAL STRATEGY
+# 05. TRADING STRATEGY
 # =========================================
 
 EMA_FAST = 9
@@ -76,6 +77,8 @@ EMA_SLOW = 50
 ST_PERIOD = 7
 
 ST_MULTIPLIER = 3
+
+# All four entry conditions must match.
 
 ENTRY_OPERATOR = "AND"
 
@@ -107,6 +110,9 @@ PROFIT_STEP = 250
 
 LOCK_STEP = 200
 
+# Fixed SL/TP is not implemented
+# in the current paper trading engine.
+
 STOP_LOSS = None
 
 TAKE_PROFIT = None
@@ -124,17 +130,16 @@ OTHER_COST_PCT = 0.10
 
 
 # =========================================
-# 09. HISTORICAL DATA CONFIGURATION
+# 09. DIRECT ANGEL ONE INDICATOR DATA
 # =========================================
 
-# Disable local warmup collection.
+# Disable local candle collection.
 
 LOCAL_WARMUP_ENABLED = False
 
 MIN_WARMUP_CANDLES = 0
 
-
-# Load existing historical data from Angel One.
+# Real historical indicator inputs remain required.
 
 HISTORY_LOOKBACK_DAYS = 7
 
@@ -145,7 +150,7 @@ HISTORY_MINIMUM = max(
 
 
 # =========================================
-# 10. WEBSOCKET CONFIGURATION
+# 10. API AND WEBSOCKET CONFIGURATION
 # =========================================
 
 QUOTE_MAX_AGE = 60
@@ -161,7 +166,8 @@ WS_OPTION_WAIT = 5
 MAX_SOCKET_STARTS = 4
 
 
-# Disable old local candle recovery process.
+# Disable old local candle recovery.
+# Direct Angel One historical data remains enabled.
 
 MAX_RECOVERY_REQUESTS = 0
 
@@ -176,7 +182,7 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 
 
 # =========================================
-# 12. LOCAL STORAGE CONFIGURATION
+# 12. STORAGE CONFIGURATION
 # =========================================
 
 CACHE_DIR = BASE_DIR / "angel_one_cache"
@@ -191,7 +197,12 @@ STATE_FILE = WALLET_DIR / "wallet.json"
 
 TRADES_FILE = WALLET_DIR / "paper_trades.csv"
 
-OHLC = ["open", "high", "low", "close"]
+OHLC = [
+    "open",
+    "high",
+    "low",
+    "close"
+]
 
 
 # =========================================
@@ -199,8 +210,6 @@ OHLC = ["open", "high", "low", "close"]
 # =========================================
 
 def validate_config():
-
-    # Paper trading safety
 
     if MODE != "PAPER":
 
@@ -214,36 +223,25 @@ def validate_config():
             "PAPER_CAPITAL must be positive"
         )
 
-
-    # Instrument validation
-
-    if QUANTITY <= 0:
+    if QUANTITY <= 0 or STRIKE_GAP <= 0:
 
         raise ValueError(
-            "QUANTITY must be positive"
+            "Invalid instrument quantity or strike gap"
         )
 
-    if STRIKE_GAP <= 0:
+    if INTERVAL != "FIVE_MINUTE":
 
         raise ValueError(
-            "STRIKE_GAP must be positive"
+            "The current engine requires FIVE_MINUTE candles"
         )
-
-
-    # EMA validation
 
     if not (
-
         0 < EMA_FAST < EMA_MEDIUM < EMA_SLOW
-
     ):
 
         raise ValueError(
             "Invalid EMA configuration"
         )
-
-
-    # Supertrend validation
 
     if ST_PERIOD <= 0 or ST_MULTIPLIER <= 0:
 
@@ -251,13 +249,16 @@ def validate_config():
             "Invalid Supertrend configuration"
         )
 
-
-    # Strategy operator validation
-
-    if ENTRY_OPERATOR not in ("AND", "OR"):
+    if ST_PERIOD > EMA_SLOW:
 
         raise ValueError(
-            "Invalid ENTRY_OPERATOR"
+            "ST_PERIOD cannot exceed the API's EMA_SLOW history minimum"
+        )
+
+    if ENTRY_OPERATOR != "AND":
+
+        raise ValueError(
+            "The current entry monitor requires all 4 conditions"
         )
 
     if EXIT_OPERATOR not in ("AND", "OR"):
@@ -265,9 +266,6 @@ def validate_config():
         raise ValueError(
             "Invalid EXIT_OPERATOR"
         )
-
-
-    # Trading timings validation
 
     if not (
 
@@ -287,15 +285,11 @@ def validate_config():
             "Invalid trading timings"
         )
 
-
     if MAX_TRADES_PER_DAY <= 0:
 
         raise ValueError(
             "MAX_TRADES_PER_DAY must be positive"
         )
-
-
-    # Profit trailing validation
 
     if PROFIT_STEP <= 0 or LOCK_STEP <= 0:
 
@@ -313,66 +307,67 @@ def validate_config():
             "Invalid profit lock configuration"
         )
 
-
-    # Historical indicator data validation
-
-    if HISTORY_LOOKBACK_DAYS <= 0:
+    if STOP_LOSS is not None or TAKE_PROFIT is not None:
 
         raise ValueError(
-            "Invalid historical lookback"
+            "Fixed SL/TP requires implementation "
+            "in the paper trading engine"
         )
 
-    if HISTORY_MINIMUM < max(
+    if any(cost < 0 for cost in (
+
+        BROKERAGE_PER_ORDER,
+
+        SLIPPAGE_POINTS,
+
+        OTHER_COST_PCT
+
+    )):
+
+        raise ValueError(
+            "Transaction costs must not be negative"
+        )
+
+    if LOCAL_WARMUP_ENABLED or MIN_WARMUP_CANDLES != 0:
+
+        raise ValueError(
+            "Local warmup must remain disabled"
+        )
+
+    if HISTORY_LOOKBACK_DAYS != 7:
+
+        raise ValueError(
+            "Keep history lookback aligned "
+            "with AngelOnlyAPI.HISTORY_DAYS (7)"
+        )
+
+    if HISTORY_MINIMUM != max(
         EMA_SLOW,
         ST_PERIOD
     ):
 
         raise ValueError(
-            "Insufficient historical indicator data"
+            "Invalid historical indicator minimum"
         )
 
-
-    # Local warmup disabled
-
-    if LOCAL_WARMUP_ENABLED:
-
-        if MIN_WARMUP_CANDLES < ST_PERIOD:
-
-            raise ValueError(
-                "Invalid local warmup configuration"
-            )
-
-    elif MIN_WARMUP_CANDLES != 0:
+    if REQUEST_DELAY <= 0 or MAX_RETRIES < 1:
 
         raise ValueError(
-            "Local warmup must be zero when disabled"
+            "Invalid API request configuration"
         )
 
+    if min(
 
-    # API and WebSocket validation
+        QUOTE_MAX_AGE,
 
-    if REQUEST_DELAY <= 0:
+        WS_GAP_SECONDS,
 
-        raise ValueError(
-            "REQUEST_DELAY must be positive"
-        )
+        WS_OPTION_WAIT
 
-    if QUOTE_MAX_AGE <= 0:
-
-        raise ValueError(
-            "QUOTE_MAX_AGE must be positive"
-        )
-
-    if WS_GAP_SECONDS <= 0:
+    ) <= 0:
 
         raise ValueError(
-            "WS_GAP_SECONDS must be positive"
-        )
-
-    if WS_OPTION_WAIT <= 0:
-
-        raise ValueError(
-            "WS_OPTION_WAIT must be positive"
+            "Invalid WebSocket timing configuration"
         )
 
     if MAX_SOCKET_STARTS < 1:
@@ -381,15 +376,15 @@ def validate_config():
             "MAX_SOCKET_STARTS must be at least 1"
         )
 
-    if MAX_RECOVERY_REQUESTS < 0:
+    if MAX_RECOVERY_REQUESTS != 0 or ALLOW_REST_RECOVERY:
 
         raise ValueError(
-            "Invalid MAX_RECOVERY_REQUESTS"
+            "Old local candle recovery must remain disabled"
         )
 
 
 # =========================================
-# 14. EXECUTE CONFIGURATION VALIDATION
+# 14. EXECUTE VALIDATION
 # =========================================
 
 validate_config()
