@@ -127,7 +127,7 @@ OTHER_COST_PCT = 0.10
 # 09. WEBSOCKET CONFIGURATION
 # =========================================
 
-MIN_WARMUP_CANDLES = 20
+MIN_WARMUP_CANDLES = 2
 
 QUOTE_MAX_AGE = 60
 
