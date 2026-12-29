@@ -124,10 +124,29 @@ OTHER_COST_PCT = 0.10
 
 
 # =========================================
-# 09. WEBSOCKET CONFIGURATION
+# 09. HISTORICAL DATA CONFIGURATION
 # =========================================
 
-MIN_WARMUP_CANDLES = 7
+# Disable local warmup collection.
+
+LOCAL_WARMUP_ENABLED = False
+
+MIN_WARMUP_CANDLES = 0
+
+
+# Load existing historical data from Angel One.
+
+HISTORY_LOOKBACK_DAYS = 7
+
+HISTORY_MINIMUM = max(
+    EMA_SLOW,
+    ST_PERIOD
+)
+
+
+# =========================================
+# 10. WEBSOCKET CONFIGURATION
+# =========================================
 
 QUOTE_MAX_AGE = 60
 
@@ -141,20 +160,23 @@ WS_OPTION_WAIT = 5
 
 MAX_SOCKET_STARTS = 4
 
-MAX_RECOVERY_REQUESTS = 3
 
-ALLOW_REST_RECOVERY = True
+# Disable old local candle recovery process.
+
+MAX_RECOVERY_REQUESTS = 0
+
+ALLOW_REST_RECOVERY = False
 
 
 # =========================================
-# 10. DATABASE CONFIGURATION
+# 11. DATABASE CONFIGURATION
 # =========================================
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 
 # =========================================
-# 11. LOCAL STORAGE CONFIGURATION
+# 12. LOCAL STORAGE CONFIGURATION
 # =========================================
 
 CACHE_DIR = BASE_DIR / "angel_one_cache"
@@ -173,7 +195,7 @@ OHLC = ["open", "high", "low", "close"]
 
 
 # =========================================
-# 12. CONFIGURATION VALIDATION
+# 13. CONFIGURATION VALIDATION
 # =========================================
 
 def validate_config():
@@ -192,6 +214,7 @@ def validate_config():
             "PAPER_CAPITAL must be positive"
         )
 
+
     # Instrument validation
 
     if QUANTITY <= 0:
@@ -206,6 +229,7 @@ def validate_config():
             "STRIKE_GAP must be positive"
         )
 
+
     # EMA validation
 
     if not (
@@ -218,6 +242,7 @@ def validate_config():
             "Invalid EMA configuration"
         )
 
+
     # Supertrend validation
 
     if ST_PERIOD <= 0 or ST_MULTIPLIER <= 0:
@@ -225,6 +250,7 @@ def validate_config():
         raise ValueError(
             "Invalid Supertrend configuration"
         )
+
 
     # Strategy operator validation
 
@@ -239,6 +265,7 @@ def validate_config():
         raise ValueError(
             "Invalid EXIT_OPERATOR"
         )
+
 
     # Trading timings validation
 
@@ -260,11 +287,13 @@ def validate_config():
             "Invalid trading timings"
         )
 
+
     if MAX_TRADES_PER_DAY <= 0:
 
         raise ValueError(
             "MAX_TRADES_PER_DAY must be positive"
         )
+
 
     # Profit trailing validation
 
@@ -284,13 +313,41 @@ def validate_config():
             "Invalid profit lock configuration"
         )
 
-    # Warmup validation
 
-    if MIN_WARMUP_CANDLES < ST_PERIOD:
+    # Historical indicator data validation
+
+    if HISTORY_LOOKBACK_DAYS <= 0:
 
         raise ValueError(
-            "Insufficient warmup candles"
+            "Invalid historical lookback"
         )
+
+    if HISTORY_MINIMUM < max(
+        EMA_SLOW,
+        ST_PERIOD
+    ):
+
+        raise ValueError(
+            "Insufficient historical indicator data"
+        )
+
+
+    # Local warmup disabled
+
+    if LOCAL_WARMUP_ENABLED:
+
+        if MIN_WARMUP_CANDLES < ST_PERIOD:
+
+            raise ValueError(
+                "Invalid local warmup configuration"
+            )
+
+    elif MIN_WARMUP_CANDLES != 0:
+
+        raise ValueError(
+            "Local warmup must be zero when disabled"
+        )
+
 
     # API and WebSocket validation
 
@@ -332,14 +389,14 @@ def validate_config():
 
 
 # =========================================
-# 13. EXECUTE CONFIGURATION VALIDATION
+# 14. EXECUTE CONFIGURATION VALIDATION
 # =========================================
 
 validate_config()
 
 
 # =========================================
-# 14. CREATE REQUIRED DIRECTORIES
+# 15. CREATE REQUIRED DIRECTORIES
 # =========================================
 
 for folder in [

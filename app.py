@@ -1,6 +1,6 @@
 # ==========================================
 # ANGEL ONE PAPER TRADING DASHBOARD
-# WITH LIVE STRATEGY MONITOR
+# NO LOCAL WARMUP COLLECTION
 # ==========================================
 
 import os
@@ -30,20 +30,15 @@ DASHBOARD_PASSWORD = os.getenv(
 if not DASHBOARD_PASSWORD:
 
     raise RuntimeError(
-        "DASHBOARD_PASSWORD environment variable is required"
+        "DASHBOARD_PASSWORD is required"
     )
 
 
 # ==========================================
-# 02. LOGGING CONFIGURATION
+# 02. ENGINE CONFIGURATION
 # ==========================================
 
 logger = logging.getLogger("paper_engine")
-
-
-# ==========================================
-# 03. PAPER TRADING ENGINE
-# ==========================================
 
 engine = PaperEngine()
 
@@ -53,22 +48,18 @@ engine_lock = threading.Lock()
 
 
 # ==========================================
-# 04. ENGINE EXECUTION
+# 03. START PAPER TRADING ENGINE
 # ==========================================
 
 def run_engine():
 
-    logger.warning(
-        "ENGINE THREAD ENTERED"
-    )
-
     try:
 
-        engine.run_forever()
-
         logger.warning(
-            "ENGINE run_forever() RETURNED"
+            "Paper trading engine started"
         )
+
+        engine.run_forever()
 
     except Exception:
 
@@ -82,10 +73,6 @@ def run_engine():
             "ENGINE THREAD EXITED"
         )
 
-
-# ==========================================
-# 05. ENGINE STARTUP
-# ==========================================
 
 def start_engine_once():
 
@@ -109,44 +96,47 @@ def start_engine_once():
 
         engine_thread.start()
 
-        logger.warning(
 
-            "Paper Trading Engine Started | PID: %s",
+def engine_alive():
 
-            os.getpid()
+    return (
 
-        )
+        engine_thread is not None
+
+        and engine_thread.is_alive()
+
+    )
 
 
 # ==========================================
-# 06. DASHBOARD SECURITY
+# 04. DASHBOARD AUTHENTICATION
 # ==========================================
 
 def authorized():
 
     auth = request.authorization
 
-    if not auth:
+    return bool(
 
-        return False
+        auth
 
-    username_ok = hmac.compare_digest(
+        and hmac.compare_digest(
 
-        (auth.username or "").encode(),
+            (auth.username or "").encode(),
 
-        DASHBOARD_USERNAME.encode()
+            DASHBOARD_USERNAME.encode()
+
+        )
+
+        and hmac.compare_digest(
+
+            (auth.password or "").encode(),
+
+            DASHBOARD_PASSWORD.encode()
+
+        )
 
     )
-
-    password_ok = hmac.compare_digest(
-
-        (auth.password or "").encode(),
-
-        DASHBOARD_PASSWORD.encode()
-
-    )
-
-    return username_ok and password_ok
 
 
 def unauthorized():
@@ -158,14 +148,26 @@ def unauthorized():
         401,
 
         {
-
             "WWW-Authenticate":
-                'Basic realm="Paper Trading"'
-
+            'Basic realm="Paper Trading"'
         }
 
     )
 
+
+# ==========================================
+# 05. AUTOMATIC ENGINE STARTUP
+# ==========================================
+
+@app.before_request
+def start_worker_engine():
+
+    start_engine_once()
+
+
+# ==========================================
+# 06. SECURITY HEADERS
+# ==========================================
 
 @app.after_request
 def security_headers(response):
@@ -186,14 +188,6 @@ def security_headers(response):
 @app.route("/health", methods=["GET", "HEAD"])
 def health():
 
-    thread_alive = (
-
-        engine_thread is not None
-
-        and engine_thread.is_alive()
-
-    )
-
     return jsonify({
 
         "status": "ok",
@@ -202,15 +196,15 @@ def health():
 
         "mode": "paper",
 
-        "engine_thread_alive": thread_alive,
+        "engine_thread_alive": engine_alive(),
 
         "worker_pid": os.getpid()
 
-    }), 200
+    })
 
 
 # ==========================================
-# 08. LIVE DATA API
+# 08. DASHBOARD API
 # ==========================================
 
 @app.route("/api/status")
@@ -222,9 +216,11 @@ def api_status():
 
     try:
 
-        return jsonify(
-            engine.get_dashboard()
-        )
+        data = engine.get_dashboard()
+
+        data["engine_thread_alive"] = engine_alive()
+
+        return jsonify(data)
 
     except Exception:
 
@@ -243,216 +239,170 @@ def api_status():
 # 09. LIVE DASHBOARD HTML
 # ==========================================
 
-HTML = """
+HTML = r"""
 <!DOCTYPE html>
+
 <html lang="en">
 
 <head>
 
-    <meta charset="UTF-8">
+<meta charset="UTF-8">
 
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1">
 
-    <title>Angel One Paper Trading</title>
+<title>Angel One Paper Trading</title>
 
-    <style>
+<style>
 
-        * {
-            box-sizing: border-box;
-        }
+* {
+    box-sizing: border-box;
+}
 
-        body {
-            background: #0b1120;
-            color: #e2e8f0;
-            font-family: Arial, sans-serif;
-            margin: 0;
-            padding: 24px;
-        }
+body {
+    margin: 0;
+    padding: 24px;
+    background: #0b1220;
+    color: #e2e8f0;
+    font-family: Arial, sans-serif;
+}
 
-        .container {
-            max-width: 1400px;
-            margin: auto;
-        }
+.container {
+    max-width: 1400px;
+    margin: auto;
+}
 
-        h1 {
-            color: white;
-            margin-bottom: 8px;
-        }
+h1 {
+    margin: 0 0 8px;
+    font-size: 28px;
+}
 
-        h2 {
-            font-size: 19px;
-        }
+h2 {
+    font-size: 19px;
+    margin: 0 0 16px;
+}
 
-        .muted {
-            color: #94a3b8;
-            font-size: 14px;
-        }
+.muted {
+    color: #94a3b8;
+    font-size: 13px;
+}
 
-        .grid {
-            display: grid;
-            grid-template-columns:
-                repeat(auto-fit, minmax(190px, 1fr));
-            gap: 15px;
-            margin: 20px 0;
-        }
+.section, .card {
+    background: #151e30;
+    border: 1px solid #263449;
+    border-radius: 12px;
+    padding: 18px;
+}
 
-        .card {
-            background: #151e30;
-            border: 1px solid #263449;
-            border-radius: 12px;
-            padding: 20px;
-        }
+.section {
+    margin-top: 18px;
+}
 
-        .label {
-            color: #94a3b8;
-            font-size: 13px;
-            margin-bottom: 10px;
-        }
+.grid {
+    display: grid;
+    grid-template-columns:
+        repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px;
+    margin-top: 18px;
+}
 
-        .value {
-            font-size: 24px;
-            font-weight: bold;
-        }
+.monitor-grid {
+    display: grid;
+    grid-template-columns:
+        repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+}
 
-        .green {
-            color: #22c55e;
-        }
+.status {
+    display: grid;
+    grid-template-columns:
+        repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+    line-height: 1.6;
+}
 
-        .red {
-            color: #ef4444;
-        }
+.value {
+    font-size: 23px;
+    font-weight: bold;
+    margin-top: 8px;
+}
 
-        .yellow {
-            color: #facc15;
-        }
+.green {
+    color: #22c55e;
+}
 
-        .blue {
-            color: #60a5fa;
-        }
+.red {
+    color: #ef4444;
+}
 
-        .section {
-            background: #151e30;
-            border: 1px solid #263449;
-            padding: 20px;
-            margin-top: 20px;
-            border-radius: 12px;
-        }
+.yellow {
+    color: #facc15;
+}
 
-        .table-wrapper {
-            overflow-x: auto;
-        }
+.blue {
+    color: #60a5fa;
+}
 
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            white-space: nowrap;
-        }
+.table-wrapper {
+    overflow-x: auto;
+}
 
-        th, td {
-            padding: 13px;
-            text-align: left;
-            border-bottom: 1px solid #263449;
-            font-size: 13px;
-        }
+table {
+    width: 100%;
+    border-collapse: collapse;
+    white-space: nowrap;
+}
 
-        th {
-            color: #94a3b8;
-        }
+th, td {
+    text-align: left;
+    padding: 11px 8px;
+    border-bottom: 1px solid #263449;
+    font-size: 13px;
+}
 
-        .status {
-            line-height: 1.9;
-        }
+th {
+    color: #94a3b8;
+}
 
+progress {
+    width: 100%;
+    height: 10px;
+    accent-color: #22c55e;
+    margin: 10px 0;
+}
 
-        /* ==============================
-           LIVE SIGNAL MONITOR
-        ============================== */
+p {
+    line-height: 1.5;
+}
 
-        .monitor-grid {
-            display: grid;
-            grid-template-columns:
-                repeat(2, minmax(0, 1fr));
-            gap: 15px;
-            margin-top: 15px;
-        }
+@media(max-width: 700px) {
 
-        .monitor-grid .card {
-            min-width: 0;
-            padding: 16px;
-        }
+    body {
+        padding: 12px;
+    }
 
-        .monitor-card-title {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 10px;
-        }
+    .section, .card {
+        padding: 14px;
+    }
 
-        .progress {
-            height: 8px;
-            background: #29364a;
-            border-radius: 10px;
-            overflow: hidden;
-            margin: 12px 0;
-        }
+    .monitor-grid {
+        grid-template-columns: 1fr;
+    }
 
-        .progress-fill {
-            height: 100%;
-            width: 0%;
-            background: #22c55e;
-            transition: width 0.3s;
-        }
+    .grid {
+        grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+    }
 
-        .monitor-details {
-            display: grid;
-            gap: 6px;
-            margin: 14px 0;
-            overflow-wrap: anywhere;
-        }
+    .value {
+        font-size: 18px;
+        overflow-wrap: anywhere;
+    }
 
-        .monitor-grid th,
-        .monitor-grid td {
-            padding: 10px 8px;
-        }
+}
 
-
-        /* ==============================
-           MOBILE RESPONSIVE
-        ============================== */
-
-        @media (max-width: 700px) {
-
-            body {
-                padding: 12px;
-            }
-
-            .section {
-                padding: 14px;
-            }
-
-            .monitor-grid {
-                grid-template-columns: 1fr;
-            }
-
-            .grid {
-                grid-template-columns:
-                    repeat(2, minmax(0, 1fr));
-                gap: 10px;
-            }
-
-            .grid .card {
-                padding: 12px;
-            }
-
-            .value {
-                font-size: 19px;
-                overflow-wrap: anywhere;
-            }
-
-        }
-
-    </style>
+</style>
 
 </head>
 
@@ -460,1706 +410,1378 @@ HTML = """
 
 <div class="container">
 
-    <h1>Angel One Paper Trading</h1>
+<h1>Angel One Paper Trading</h1>
 
-    <div class="muted">
-        NIFTY Option Buying | 5 Minute | PAPER MODE
+<div class="muted">
+    NIFTY Option Buying | 5 Minute | PAPER MODE
+</div>
+
+
+<!-- ======================================
+     MARKET AND ENGINE STATUS
+======================================= -->
+
+<div class="section status">
+
+    <div>
+        Market Status:
+        <strong id="market">--</strong>
     </div>
 
-
-    <!-- ==============================
-         MARKET AND ENGINE STATUS
-    =============================== -->
-
-    <div class="section status">
-
-        <div>
-            Market Status:
-            <strong id="market">Waiting...</strong>
-        </div>
-
-        <div>
-            WebSocket:
-            <strong id="websocket">Waiting...</strong>
-        </div>
-
-        <div>
-            Trading Engine:
-            <strong id="engine">Waiting...</strong>
-        </div>
-
-        <div>
-            Current Time:
-            <span id="current_time">--</span>
-        </div>
-
-        <div>
-            Last NIFTY Tick:
-            <span id="last_tick">--</span>
-        </div>
-
-        <div>
-            Warmup Candles:
-            <span id="candles">0</span>
-        </div>
-
-        <div>
-            Status:
-            <span id="message" class="yellow">
-                Initializing...
-            </span>
-        </div>
-
+    <div>
+        WebSocket:
+        <strong id="websocket">--</strong>
     </div>
 
-
-    <!-- ==============================
-         LIVE STRATEGY SIGNAL MONITOR
-    =============================== -->
-
-    <div class="section">
-
-        <h2>Live Strategy Monitor</h2>
-
-        <p class="muted">
-            Latest verified completed 5-minute NIFTY candle.
-            Indicator conditions only, not trade execution.
-        </p>
-
-        <div class="monitor-details">
-
-            <div>
-                Entry Signal:
-                <strong id="entry_signal" class="yellow">
-                    WAITING
-                </strong>
-            </div>
-
-            <div>
-                Candle Close:
-                <span id="signal_candle">--</span>
-            </div>
-
-            <div>
-                Data Feed:
-                <strong id="signal_feed">--</strong>
-            </div>
-
-            <div>
-                Entry Window:
-                <strong id="signal_window">--</strong>
-            </div>
-
-            <div id="signal_reason" class="muted">
-                Waiting for signal data...
-            </div>
-
-            <div class="muted">
-                Last Engine Evaluation:
-                <span id="last_evaluated">--</span>
-            </div>
-
-        </div>
-
-
-        <div class="monitor-grid">
-
-
-            <!-- =======================
-                 BUY CE CONDITIONS
-            ======================== -->
-
-            <div class="card">
-
-                <div class="monitor-card-title">
-
-                    <strong class="green">
-                        BUY CE
-                    </strong>
-
-                    <strong id="ce_count" class="value">
-                        -- / 4
-                    </strong>
-
-                </div>
-
-                <div class="progress"
-                     id="ce_progress"
-                     role="progressbar"
-                     aria-label="CE matched conditions"
-                     aria-valuemin="0"
-                     aria-valuemax="100"
-                     aria-valuenow="0">
-
-                    <div class="progress-fill"
-                         id="ce_bar">
-                    </div>
-
-                </div>
-
-                <div class="muted" id="ce_summary">
-                    Waiting...
-                </div>
-
-                <div class="table-wrapper">
-
-                    <table>
-
-                        <thead>
-
-                            <tr>
-
-                                <th>Condition</th>
-
-                                <th>Actual</th>
-
-                                <th>Reference</th>
-
-                                <th>Status</th>
-
-                            </tr>
-
-                        </thead>
-
-                        <tbody id="ce_checks">
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-            </div>
-
-
-            <!-- =======================
-                 BUY PE CONDITIONS
-            ======================== -->
-
-            <div class="card">
-
-                <div class="monitor-card-title">
-
-                    <strong class="red">
-                        BUY PE
-                    </strong>
-
-                    <strong id="pe_count" class="value">
-                        -- / 4
-                    </strong>
-
-                </div>
-
-                <div class="progress"
-                     id="pe_progress"
-                     role="progressbar"
-                     aria-label="PE matched conditions"
-                     aria-valuemin="0"
-                     aria-valuemax="100"
-                     aria-valuenow="0">
-
-                    <div class="progress-fill"
-                         id="pe_bar">
-                    </div>
-
-                </div>
-
-                <div class="muted" id="pe_summary">
-                    Waiting...
-                </div>
-
-                <div class="table-wrapper">
-
-                    <table>
-
-                        <thead>
-
-                            <tr>
-
-                                <th>Condition</th>
-
-                                <th>Actual</th>
-
-                                <th>Reference</th>
-
-                                <th>Status</th>
-
-                            </tr>
-
-                        </thead>
-
-                        <tbody id="pe_checks">
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-            </div>
-
-        </div>
-
-
-        <!-- ===========================
-             LIVE INDICATOR VALUES
-        ============================ -->
-
-        <h2>Indicator Values</h2>
-
-        <div class="table-wrapper">
-
-            <table>
-
-                <thead>
-
-                    <tr>
-
-                        <th>NIFTY Close</th>
-
-                        <th>EMA 9</th>
-
-                        <th>EMA 13</th>
-
-                        <th>EMA 50</th>
-
-                        <th>Supertrend</th>
-
-                        <th>R1</th>
-
-                        <th>S1</th>
-
-                    </tr>
-
-                </thead>
-
-                <tbody>
-
-                    <tr>
-
-                        <td id="ind_close">--</td>
-
-                        <td id="ind_ema9">--</td>
-
-                        <td id="ind_ema13">--</td>
-
-                        <td id="ind_ema50">--</td>
-
-                        <td id="ind_supertrend">--</td>
-
-                        <td id="ind_r1">--</td>
-
-                        <td id="ind_s1">--</td>
-
-                    </tr>
-
-                </tbody>
-
-            </table>
-
-        </div>
-
+    <div>
+        Trading Engine:
+        <strong id="engine">--</strong>
     </div>
 
-
-    <!-- ==============================
-         CAPITAL AND PERFORMANCE
-    =============================== -->
-
-    <div class="grid">
-
-        <div class="card">
-            <div class="label">Initial Capital</div>
-            <div class="value" id="capital">--</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Available Cash</div>
-            <div class="value" id="cash">--</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Virtual Equity</div>
-            <div class="value" id="equity">--</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Total Net P&L</div>
-            <div class="value" id="total_pnl">--</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Today's Closed P&L</div>
-            <div class="value" id="daily_pnl">--</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Live Running P&L</div>
-            <div class="value" id="running_pnl">--</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Total Closed Trades</div>
-            <div class="value" id="total_trades">0</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Winning Trades</div>
-            <div class="value green" id="wins">0</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Losing Trades</div>
-            <div class="value red" id="losses">0</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Win Rate</div>
-            <div class="value" id="win_rate">0%</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Today's Trades</div>
-            <div class="value" id="today_trades">--</div>
-        </div>
-
-        <div class="card">
-            <div class="label">Profit Locked</div>
-            <div class="value blue" id="locked_profit">--</div>
-        </div>
-
+    <div>
+        Data Source:
+        <strong id="source">--</strong>
     </div>
 
-
-    <!-- ==============================
-         OPEN PAPER POSITION
-    =============================== -->
-
-    <div class="section">
-
-        <h2>Open Paper Position</h2>
-
-        <p id="position_status" class="blue">
-            No Open Position
-        </p>
-
-        <div class="table-wrapper">
-
-            <table>
-
-                <thead>
-
-                    <tr>
-
-                        <th>Symbol</th>
-
-                        <th>Side</th>
-
-                        <th>Strike</th>
-
-                        <th>Quantity</th>
-
-                        <th>Entry Time</th>
-
-                        <th>Entry Price</th>
-
-                        <th>Live Premium</th>
-
-                        <th>Running P&L</th>
-
-                    </tr>
-
-                </thead>
-
-                <tbody id="position_body"></tbody>
-
-            </table>
-
-        </div>
-
+    <div>
+        Current Time:
+        <span id="current_time">--</span>
     </div>
 
-
-    <!-- ==============================
-         RECENT TRADE HISTORY
-    =============================== -->
-
-    <div class="section">
-
-        <h2>Recent Trade History</h2>
-
-        <div class="table-wrapper">
-
-            <table>
-
-                <thead>
-
-                    <tr>
-
-                        <th>Date</th>
-
-                        <th>Side</th>
-
-                        <th>Strike</th>
-
-                        <th>Entry Time</th>
-
-                        <th>Exit Time</th>
-
-                        <th>Entry Price</th>
-
-                        <th>Exit Price</th>
-
-                        <th>Net P&L</th>
-
-                        <th>Exit Reason</th>
-
-                    </tr>
-
-                </thead>
-
-                <tbody id="trades_body"></tbody>
-
-            </table>
-
-        </div>
-
+    <div>
+        Last NIFTY Tick:
+        <span id="last_tick">--</span>
     </div>
 
-    <p class="muted" id="last_updated">
-        Waiting for dashboard data...
-    </p>
+    <div>
+        Historical Indicator Data:
+        <strong id="history">--</strong>
+    </div>
+
+    <div>
+        Status:
+        <span id="message">Connecting...</span>
+    </div>
 
 </div>
 
 
+<!-- ======================================
+     LIVE STRATEGY MONITOR
+======================================= -->
+
+<div class="section">
+
+    <h2>Live Strategy Monitor</h2>
+
+    <div class="muted">
+        Latest evaluated completed 5-minute candle.
+        Signal is not a confirmed paper entry.
+    </div>
+
+    <p>
+        Entry Signal:
+        <strong id="entry_signal">--</strong>
+    </p>
+
+    <div class="status">
+
+        <div>
+            Candle Close:
+            <span id="signal_candle">--</span>
+        </div>
+
+        <div>
+            Data Feed:
+            <strong id="signal_feed">--</strong>
+        </div>
+
+        <div>
+            Entry Window:
+            <strong id="signal_window">--</strong>
+        </div>
+
+    </div>
+
+    <p id="signal_reason" class="muted">
+        Waiting for Angel One data...
+    </p>
+
+    <p class="muted">
+        Last Engine Evaluation:
+        <span id="last_evaluated">--</span>
+    </p>
+
+    <div class="monitor-grid" id="monitors"></div>
+
+
+    <!-- INDICATOR VALUES -->
+
+    <h2 style="margin-top:20px">
+        Indicator Values
+    </h2>
+
+    <div class="table-wrapper">
+
+        <table>
+
+            <thead>
+
+                <tr>
+                    <th>NIFTY Close</th>
+                    <th>EMA 9</th>
+                    <th>EMA 13</th>
+                    <th>EMA 50</th>
+                    <th>Supertrend</th>
+                    <th>R1</th>
+                    <th>S1</th>
+                </tr>
+
+            </thead>
+
+            <tbody>
+
+                <tr>
+                    <td id="ind_close">--</td>
+                    <td id="ind_ema9">--</td>
+                    <td id="ind_ema13">--</td>
+                    <td id="ind_ema50">--</td>
+                    <td id="ind_supertrend">--</td>
+                    <td id="ind_r1">--</td>
+                    <td id="ind_s1">--</td>
+                </tr>
+
+            </tbody>
+
+        </table>
+
+    </div>
+
+</div>
+
+
+<!-- ======================================
+     CAPITAL AND P&L
+======================================= -->
+
+<div class="grid" id="metrics"></div>
+
+
+<!-- ======================================
+     OPEN PAPER POSITION
+======================================= -->
+
+<div class="section">
+
+    <h2>Open Paper Position</h2>
+
+    <p id="position_status">
+        No Open Position
+    </p>
+
+    <div class="table-wrapper">
+
+        <table>
+
+            <thead>
+
+                <tr>
+                    <th>Symbol</th>
+                    <th>Side</th>
+                    <th>Strike</th>
+                    <th>Quantity</th>
+                    <th>Entry Time</th>
+                    <th>Entry Price</th>
+                    <th>Live Premium</th>
+                    <th>Running P&amp;L</th>
+                </tr>
+
+            </thead>
+
+            <tbody id="position_body"></tbody>
+
+        </table>
+
+    </div>
+
+</div>
+
+
+<!-- ======================================
+     RECENT TRADE HISTORY
+======================================= -->
+
+<div class="section">
+
+    <h2>Recent Trade History</h2>
+
+    <div class="table-wrapper">
+
+        <table>
+
+            <thead>
+
+                <tr>
+                    <th>Date</th>
+                    <th>Side</th>
+                    <th>Strike</th>
+                    <th>Entry Time</th>
+                    <th>Exit Time</th>
+                    <th>Entry Price</th>
+                    <th>Exit Price</th>
+                    <th>Net P&amp;L</th>
+                    <th>Exit Reason</th>
+                </tr>
+
+            </thead>
+
+            <tbody id="trades_body"></tbody>
+
+        </table>
+
+    </div>
+
+</div>
+
+<p id="last_updated" class="muted">
+    Waiting for dashboard data...
+</p>
+
+</div>
+
+
+<!-- ======================================
+     DASHBOARD JAVASCRIPT
+======================================= -->
+
 <script>
 
-    // ======================================
-    // 01. CURRENCY FORMATTER
-    // ======================================
+const $ = id => document.getElementById(id);
 
-    function money(value) {
+const finite = v =>
 
-        if (
+    v != null
 
-            value === null ||
+    && v !== ""
 
-            value === undefined ||
+    && Number.isFinite(Number(v));
 
-            !Number.isFinite(Number(value))
 
-        ) {
+const number = v => finite(v)
 
-            return "--";
+    ? Number(v).toLocaleString("en-IN", {
+
+        minimumFractionDigits: 2,
+
+        maximumFractionDigits: 2
+
+    })
+
+    : "--";
+
+
+const money = v => finite(v)
+
+    ? "₹" + number(v)
+
+    : "--";
+
+
+function set(id, value, color="") {
+
+    $(id).textContent = value ?? "--";
+
+    $(id).className = color;
+
+}
+
+
+// ======================================
+// CREATE CAPITAL AND P&L CARDS
+// ======================================
+
+const cards = [
+
+    ["capital", "Initial Capital"],
+
+    ["cash", "Available Cash"],
+
+    ["equity", "Virtual Equity"],
+
+    ["total_pnl", "Total Net P&L"],
+
+    ["daily_pnl", "Today's Closed P&L"],
+
+    ["running_pnl", "Live Running P&L"],
+
+    ["total_trades", "Total Closed Trades"],
+
+    ["wins", "Winning Trades"],
+
+    ["losses", "Losing Trades"],
+
+    ["win_rate", "Win Rate"],
+
+    ["today_trades", "Today's Trades"],
+
+    ["locked_profit", "Profit Locked"]
+
+];
+
+
+for (const [id, label] of cards) {
+
+    const card = document.createElement("div");
+
+    card.className = "card";
+
+    const name = document.createElement("div");
+
+    name.className = "muted";
+
+    name.textContent = label;
+
+    const value = document.createElement("div");
+
+    value.id = id;
+
+    value.className = "value";
+
+    value.textContent = "--";
+
+    card.append(name, value);
+
+    $("metrics").append(card);
+
+}
+
+
+function metric(id, value, color="") {
+
+    set(id, value, "value " + color);
+
+}
+
+
+function pnl(id, value) {
+
+    metric(
+
+        id,
+
+        money(value),
+
+        !finite(value)
+
+            ? ""
+
+            : Number(value) > 0
+
+                ? "green"
+
+                : Number(value) < 0
+
+                    ? "red"
+
+                    : ""
+
+    );
+
+}
+
+
+// ======================================
+// CREATE CE AND PE MONITOR
+// ======================================
+
+for (const side of ["ce", "pe"]) {
+
+    const card = document.createElement("div");
+
+    card.className = "card";
+
+    card.innerHTML = `
+
+        <h2>
+            BUY ${side.toUpperCase()}
+
+            <span id="${side}_count">
+                -- / 4
+            </span>
+        </h2>
+
+        <progress
+            id="${side}_bar"
+            max="100"
+            value="0">
+        </progress>
+
+        <p class="muted" id="${side}_summary">
+            Waiting for data
+        </p>
+
+        <div class="table-wrapper">
+
+            <table>
+
+                <thead>
+
+                    <tr>
+                        <th>Condition</th>
+                        <th>Actual</th>
+                        <th>Reference</th>
+                        <th>Status</th>
+                    </tr>
+
+                </thead>
+
+                <tbody id="${side}_checks"></tbody>
+
+            </table>
+
+        </div>
+
+    `;
+
+    $("monitors").append(card);
+
+}
+
+
+// ======================================
+// TABLE HELPER
+// ======================================
+
+function row(
+    table,
+    values,
+    colorIndex=-1,
+    color=""
+) {
+
+    const tr = document.createElement("tr");
+
+    values.forEach((value, index) => {
+
+        const td = document.createElement("td");
+
+        td.textContent = value ?? "--";
+
+        if (index === colorIndex) {
+
+            td.className = color;
 
         }
 
-        return Number(value).toLocaleString(
+        tr.append(td);
 
-            "en-IN",
+    });
 
-            {
+    table.append(tr);
 
-                style: "currency",
+}
 
-                currency: "INR"
 
-            }
+function emptyRow(table, message, columns) {
 
+    const tr = document.createElement("tr");
+
+    const td = document.createElement("td");
+
+    td.colSpan = columns;
+
+    td.textContent = message;
+
+    tr.append(td);
+
+    table.append(tr);
+
+}
+
+
+// ======================================
+// UPDATE ENTRY CONDITIONS
+// ======================================
+
+function updateSide(side, data, live) {
+
+    const table = $(side + "_checks");
+
+    table.replaceChildren();
+
+    if (
+
+        !data
+
+        || !Array.isArray(data.checks)
+
+        || !data.total
+
+    ) {
+
+        set(
+            side + "_count",
+            "-- / 4"
         );
+
+        set(
+            side + "_summary",
+            "No verified signal data",
+            "muted"
+        );
+
+        $(side + "_bar").value = 0;
+
+        emptyRow(
+            table,
+            "Waiting for indicator data",
+            4
+        );
+
+        return;
 
     }
 
 
-    // ======================================
-    // 02. INDICATOR NUMBER FORMATTER
-    // ======================================
+    const pct = Math.max(
 
-    function indicatorNumber(value) {
+        0,
 
-        if (
+        Math.min(
 
-            value === null ||
+            100,
 
-            value === undefined ||
+            Math.round(
+                100 * data.matched / data.total
+            )
 
-            !Number.isFinite(Number(value))
+        )
 
-        ) {
+    );
 
-            return "--";
 
-        }
+    set(
 
-        return Number(value).toLocaleString(
+        side + "_count",
 
-            "en-IN",
+        data.matched + " / " + data.total
 
-            {
+    );
 
-                minimumFractionDigits: 2,
 
-                maximumFractionDigits: 2
+    set(
 
-            }
+        side + "_summary",
 
-        );
+        data.matched + " matched | "
 
-    }
+        + data.not_matched + " not matched | "
 
+        + pct + "%"
 
-    // ======================================
-    // 03. UPDATE TEXT
-    // ======================================
+        + (live ? "" : " | Not live"),
 
-    function setText(id, value) {
+        "muted"
 
-        document.getElementById(id).textContent =
+    );
 
-            value ?? "--";
 
-    }
+    $(side + "_bar").value = pct;
 
+    $(side + "_bar").style.accentColor =
 
-    // ======================================
-    // 04. UPDATE COLORED STATUS
-    // ======================================
+        live ? "#22c55e" : "#94a3b8";
 
-    function setStatus(id, value, color) {
 
-        const element = document.getElementById(id);
+    data.checks.forEach(c => row(
 
-        element.textContent = value;
+        table,
 
-        element.classList.remove(
+        [
 
-            "green",
+            c.label,
 
-            "red",
+            number(c.actual),
 
-            "yellow",
+            number(c.reference),
 
-            "blue"
+            c.matched
 
-        );
+                ? "MATCHED"
 
-        if (color) {
+                : "NOT MATCHED"
 
-            element.classList.add(color);
+        ],
 
-        }
+        3,
 
-    }
+        c.matched ? "green" : "red"
 
+    ));
 
-    // ======================================
-    // 05. UPDATE PROFIT AND LOSS
-    // ======================================
+}
 
-    function setPnl(id, value) {
 
-        const element = document.getElementById(id);
+// ======================================
+// LIVE STRATEGY MONITOR
+// ======================================
 
-        element.textContent = money(value);
+function updateMonitor(m, d) {
 
-        element.classList.remove("green", "red");
+    m = m || {};
 
-        if (value > 0) {
+    const ready = m.ready === true;
 
-            element.classList.add("green");
+    const live = (
 
-        }
+        ready
 
-        if (value < 0) {
+        && m.feed_fresh === true
 
-            element.classList.add("red");
+        && d.market_status === "MARKET OPEN"
 
-        }
+        && d.websocket_connected === true
 
-    }
+        && d.engine_running === true
 
+        && d.engine_thread_alive === true
 
-    // ======================================
-    // 06. TABLE ROW CREATOR
-    // ======================================
+    );
 
-    function addRow(table, values, pnlIndex = -1) {
 
-        const row = document.createElement("tr");
+    const windowOpen = (
 
-        values.forEach((value, index) => {
+        m.entry_window === true
 
-            const cell = document.createElement("td");
+        && d.market_status === "MARKET OPEN"
 
-            cell.textContent = value ?? "--";
+    );
 
-            if (index === pnlIndex) {
 
-                const number = Number(
+    updateSide(
+        "ce",
+        ready ? m.ce : null,
+        live
+    );
 
-                    String(value).replace(/[^0-9.-]/g, "")
+    updateSide(
+        "pe",
+        ready ? m.pe : null,
+        live
+    );
 
-                );
 
-                if (number > 0) {
+    set("signal_candle", m.candle_end);
 
-                    cell.className = "green";
 
-                }
+    set(
 
-                if (number < 0) {
+        "signal_feed",
 
-                    cell.className = "red";
+        m.feed_fresh === true
 
-                }
+            ? "FRESH"
 
-            }
+            : m.feed_fresh === false
 
-            row.appendChild(cell);
+                ? "STALE / DISCONNECTED"
 
-        });
+                : "UNKNOWN",
 
-        table.appendChild(row);
+        m.feed_fresh === true
 
-    }
+            ? "green"
 
+            : "yellow"
 
-    // ======================================
-    // 07. UPDATE CE / PE CONDITIONS
-    // ======================================
+    );
 
-    function updateSide(side, data, live) {
 
-        const table = document.getElementById(
+    set(
 
-            side + "_checks"
+        "signal_window",
 
-        );
+        windowOpen
 
-        const bar = document.getElementById(
+            ? "OPEN"
 
-            side + "_bar"
+            : m.entry_window === undefined
 
-        );
+                ? "UNKNOWN"
 
-        const progress = document.getElementById(
+                : "CLOSED",
 
-            side + "_progress"
+        windowOpen
 
-        );
+            ? "green"
 
-        table.replaceChildren();
+            : "yellow"
 
+    );
 
-        // No valid signal available
 
-        if (
+    const last = m.last_evaluated;
 
-            !data ||
 
-            !Array.isArray(data.checks) ||
+    set(
 
-            !data.total
+        "last_evaluated",
 
-        ) {
+        last
 
-            setText(
+            ? last.candle_end + " | " +
 
-                side + "_count",
+                (
 
-                "-- / 4"
+                    last.buy_ce
 
-            );
+                        ? "BUY CE"
 
-            setText(
+                        : last.buy_pe
 
-                side + "_summary",
+                            ? "BUY PE"
 
-                "Waiting for verified conditions"
-
-            );
-
-            bar.style.width = "0%";
-
-            progress.setAttribute(
-
-                "aria-valuenow",
-
-                "0"
-
-            );
-
-            const row = document.createElement("tr");
-
-            const cell = document.createElement("td");
-
-            cell.colSpan = 4;
-
-            cell.textContent = "No verified signal data";
-
-            row.appendChild(cell);
-
-            table.appendChild(row);
-
-            return;
-
-        }
-
-
-        // Matched percentage
-
-        const percent = Math.max(
-
-            0,
-
-            Math.min(
-
-                100,
-
-                Math.round(
-
-                    100 * data.matched / data.total
+                            : "NO ENTRY SIGNAL"
 
                 )
 
+            : "Not evaluated yet"
+
+    );
+
+
+    for (const key of [
+
+        "close",
+
+        "ema9",
+
+        "ema13",
+
+        "ema50",
+
+        "supertrend",
+
+        "r1",
+
+        "s1"
+
+    ]) {
+
+        set(
+
+            "ind_" + key,
+
+            number(
+                ready ? m.indicators?.[key] : null
             )
 
         );
 
-
-        // Matched count
-
-        setText(
-
-            side + "_count",
-
-            data.matched + " / " + data.total
-
-        );
-
-
-        // Matched and unmatched counts
-
-        setText(
-
-            side + "_summary",
-
-            data.matched + " matched | " +
-
-            data.not_matched + " not matched | " +
-
-            percent + "%" +
-
-            (live ? "" : " | Last candle")
-
-        );
-
-
-        // Progress bar
-
-        bar.style.width = percent + "%";
-
-        bar.style.background =
-
-            live ? "#22c55e" : "#94a3b8";
-
-        progress.setAttribute(
-
-            "aria-valuenow",
-
-            String(percent)
-
-        );
-
-
-        // Condition-wise status
-
-        data.checks.forEach(check => {
-
-            const row = document.createElement("tr");
-
-            const values = [
-
-                check.label,
-
-                indicatorNumber(check.actual),
-
-                indicatorNumber(check.reference),
-
-                check.matched
-
-                    ? "MATCHED"
-
-                    : "NOT MATCHED"
-
-            ];
-
-            values.forEach((value, index) => {
-
-                const cell = document.createElement("td");
-
-                cell.textContent = value;
-
-                if (index === 3) {
-
-                    cell.className =
-
-                        check.matched
-
-                            ? "green"
-
-                            : "red";
-
-                }
-
-                row.appendChild(cell);
-
-            });
-
-            table.appendChild(row);
-
-        });
-
     }
 
 
-    // ======================================
-    // 08. LIVE STRATEGY MONITOR
-    // ======================================
+    const signal = m.signal || "NO ENTRY SIGNAL";
 
-    function updateEntryMonitor(monitor, dashboard) {
 
-        const m = monitor || {};
+    if (!ready) {
 
-        const d = dashboard || {};
-
-        const ready = m.ready === true;
-
-        const live = (
-
-            ready &&
-
-            m.feed_fresh === true &&
-
-            d.market_status === "MARKET OPEN" &&
-
-            d.websocket_connected === true &&
-
-            d.engine_running === true
-
-        );
-
-
-        // BUY CE
-
-        updateSide(
-
-            "ce",
-
-            ready ? m.ce : null,
-
-            live
-
-        );
-
-
-        // BUY PE
-
-        updateSide(
-
-            "pe",
-
-            ready ? m.pe : null,
-
-            live
-
-        );
-
-
-        // Candle close time
-
-        setText(
-
-            "signal_candle",
-
-            m.candle_end
-
-        );
-
-
-        // Feed freshness
-
-        setStatus(
-
-            "signal_feed",
-
-            m.feed_fresh === true
-
-                ? "FRESH"
-
-                : m.feed_fresh === false
-
-                    ? "STALE / DISCONNECTED"
-
-                    : "UNKNOWN",
-
-            m.feed_fresh === true
-
-                ? "green"
-
-                : "yellow"
-
-        );
-
-
-        // Entry timing
-
-        setStatus(
-
-            "signal_window",
-
-            m.entry_window === true &&
-
-            d.market_status === "MARKET OPEN"
-
-                ? "OPEN"
-
-                : m.entry_window === undefined
-
-                    ? "UNKNOWN"
-
-                    : "CLOSED",
-
-            m.entry_window === true &&
-
-            d.market_status === "MARKET OPEN"
-
-                ? "green"
-
-                : "yellow"
-
-        );
-
-
-        // Last actual engine evaluation
-
-        const last = m.last_evaluated;
-
-        setText(
-
-            "last_evaluated",
-
-            last
-
-                ? last.candle_end + " | " +
-
-                    (
-
-                        last.buy_ce
-
-                            ? "BUY CE"
-
-                            : last.buy_pe
-
-                                ? "BUY PE"
-
-                                : "NO ENTRY SIGNAL"
-
-                    )
-
-                : "Not evaluated yet"
-
-        );
-
-
-        // Actual indicator values
-
-        const indicators =
-
-            ready ? (m.indicators || {}) : {};
-
-        [
-
-            "close",
-
-            "ema9",
-
-            "ema13",
-
-            "ema50",
-
-            "supertrend",
-
-            "r1",
-
-            "s1"
-
-        ].forEach(key => {
-
-            setText(
-
-                "ind_" + key,
-
-                indicatorNumber(indicators[key])
-
-            );
-
-        });
-
-
-        // Waiting for candles or pivots
-
-        if (!ready) {
-
-            setStatus(
-
-                "entry_signal",
-
-                "WAITING FOR DATA",
-
-                "yellow"
-
-            );
-
-            setText(
-
-                "signal_reason",
-
-                m.message || "Waiting for strategy monitor"
-
-            );
-
-            return;
-
-        }
-
-
-        // Current signal
-
-        const signal =
-
-            m.signal || "NO ENTRY SIGNAL";
-
-
-        // Prevent stale data from appearing live
-
-        if (!live) {
-
-            setStatus(
-
-                "entry_signal",
-
-                "LAST CANDLE: " + signal,
-
-                "yellow"
-
-            );
-
-            setText(
-
-                "signal_reason",
-
-                "Not live: market, engine or data feed " +
-
-                "is inactive. No live entry confirmation."
-
-            );
-
-            return;
-
-        }
-
-
-        // Display CE / PE signal
-
-        setStatus(
+        set(
 
             "entry_signal",
 
-            signal,
+            "WAITING FOR DATA",
 
-            signal === "BUY CE"
-
-                ? "green"
-
-                : signal === "BUY PE"
-
-                    ? "red"
-
-                    : "yellow"
+            "yellow"
 
         );
 
-
-        // ==================================
-        // ENTRY REASON
-        // ==================================
-
-        let reason;
-
-        if (!m.entry_window) {
-
-            reason =
-
-                "Entry window closed. " +
-
-                "New entries are not allowed.";
-
-        }
-
-        else if (d.position) {
-
-            reason = "Position already open.";
-
-        }
-
-        else if (
-
-            d.max_trades != null &&
-
-            d.trades_today != null &&
-
-            Number(d.trades_today) >=
-
-            Number(d.max_trades)
-
-        ) {
-
-            reason = "Maximum daily trades reached.";
-
-        }
-
-        else if (
-
-            signal === "NO ENTRY SIGNAL"
-
-        ) {
-
-            reason =
-
-                "Waiting for all 4 entry conditions to match.";
-
-        }
-
-        else {
-
-            reason =
-
-                "All 4 strategy conditions matched. " +
-
-                "Engine execution checks still apply.";
-
-        }
-
-        setText(
+        set(
 
             "signal_reason",
 
-            reason
+            m.message || "Waiting for verified Angel One data",
+
+            "muted"
 
         );
+
+        return;
 
     }
 
 
-    // ======================================
-    // 09. UPDATE OPEN POSITION
-    // ======================================
+    if (!live) {
 
-    function updatePosition(data) {
+        set(
 
-        const table = document.getElementById(
+            "entry_signal",
 
-            "position_body"
+            "LAST CANDLE: " + signal,
 
-        );
-
-        table.replaceChildren();
-
-        const p = data.position;
-
-        if (!p) {
-
-            setText(
-
-                "position_status",
-
-                "No Open Position"
-
-            );
-
-            return;
-
-        }
-
-        setText(
-
-            "position_status",
-
-            "OPEN PAPER POSITION"
+            "yellow"
 
         );
 
-        addRow(table, [
+        set(
 
-            p.symbol,
+            "signal_reason",
 
-            p.side,
+            "Market feed or engine is not active.",
 
-            p.strike,
+            "muted"
 
-            p.quantity,
+        );
 
-            p.entry_time,
-
-            money(p.entry_price),
-
-            money(data.live_premium),
-
-            money(data.running_pnl)
-
-        ], 7);
+        return;
 
     }
 
 
-    // ======================================
-    // 10. UPDATE TRADE HISTORY
-    // ======================================
+    set(
 
-    function updateTrades(trades) {
+        "entry_signal",
 
-        const table = document.getElementById(
+        signal,
 
-            "trades_body"
+        signal === "BUY CE"
 
-        );
+            ? "green"
 
-        table.replaceChildren();
+            : signal === "BUY PE"
 
-        if (!trades || trades.length === 0) {
+                ? "red"
 
-            const row = document.createElement("tr");
+                : "yellow"
 
-            const cell = document.createElement("td");
+    );
 
-            cell.colSpan = 9;
 
-            cell.textContent = "No closed trades yet";
+    const reason =
 
-            row.appendChild(cell);
+        !windowOpen
 
-            table.appendChild(row);
+            ? "Entry window closed"
 
-            return;
+        : d.position
 
-        }
+            ? "Paper position already open"
 
-        [...trades].reverse().forEach(t => {
+        : finite(d.trades_today)
 
-            addRow(table, [
+            && finite(d.max_trades)
 
-                t.date,
+            && Number(d.trades_today) >= Number(d.max_trades)
 
-                t.side,
+            ? "Maximum daily trades reached"
 
-                t.strike,
+        : signal === "NO ENTRY SIGNAL"
 
-                t.entry_time,
+            ? "Waiting for all 4 conditions to match"
 
-                t.exit_time,
+            : "All conditions matched. Existing execution checks still apply.";
 
-                money(t.entry_price),
 
-                money(t.exit_price),
+    set(
+        "signal_reason",
+        reason,
+        "muted"
+    );
 
-                money(t.net_pnl),
+}
 
-                t.exit_reason
 
-            ], 7);
+// ======================================
+// UPDATE POSITION AND TRADES
+// ======================================
 
-        });
+function updatePositions(d) {
 
-    }
+    const body = $("position_body");
 
+    body.replaceChildren();
 
-    // ======================================
-    // 11. LIVE DASHBOARD REFRESH
-    // ======================================
+    const p = d.position;
 
-    async function refreshDashboard() {
 
-        try {
+    set(
 
-            const response = await fetch(
+        "position_status",
 
-                "/api/status",
+        p ? "OPEN PAPER POSITION" : "No Open Position",
 
-                {
+        p ? "green" : "muted"
 
-                    cache: "no-store",
+    );
 
-                    credentials: "same-origin",
 
-                    signal: AbortSignal.timeout(10000)
+    if (p) {
 
-                }
+        row(
 
-            );
+            body,
 
-            if (!response.ok) {
+            [
 
-                throw new Error(
+                p.symbol,
 
-                    "Dashboard unavailable"
+                p.side,
 
-                );
+                p.strike,
 
-            }
+                p.quantity,
 
-            const d = await response.json();
+                p.entry_time,
 
+                money(p.entry_price),
 
-            // ==============================
-            // MARKET STATUS
-            // ==============================
+                money(d.live_premium),
 
-            setStatus(
+                money(d.running_pnl)
 
-                "market",
+            ],
 
-                d.market_status ?? "--",
+            7,
 
-                d.market_status === "MARKET OPEN"
+            !finite(d.running_pnl)
 
-                    ? "green"
+                ? ""
 
-                    : "yellow"
-
-            );
-
-            setText(
-
-                "current_time",
-
-                d.current_time
-
-            );
-
-            setText(
-
-                "last_tick",
-
-                d.last_tick
-
-            );
-
-
-            // ==============================
-            // WEBSOCKET STATUS
-            // ==============================
-
-            setStatus(
-
-                "websocket",
-
-                d.websocket_connected
-
-                    ? "CONNECTED"
-
-                    : "DISCONNECTED",
-
-                d.websocket_connected
+                : Number(d.running_pnl) >= 0
 
                     ? "green"
 
                     : "red"
 
-            );
-
-
-            // ==============================
-            // ENGINE STATUS
-            // ==============================
-
-            setStatus(
-
-                "engine",
-
-                d.engine_running
-
-                    ? "RUNNING"
-
-                    : "STOPPED",
-
-                d.engine_running
-
-                    ? "green"
-
-                    : "yellow"
-
-            );
-
-
-            // ==============================
-            // WARMUP CANDLES
-            // ==============================
-
-            setText(
-
-                "candles",
-
-                `${d.completed_candles ?? 0} / ` +
-
-                `${d.required_candles ?? "--"}`
-
-            );
-
-            setText(
-
-                "message",
-
-                d.engine_message
-
-            );
-
-
-            // ==============================
-            // LIVE STRATEGY MONITOR
-            // ==============================
-
-            updateEntryMonitor(
-
-                d.entry_monitor,
-
-                d
-
-            );
-
-
-            // ==============================
-            // CAPITAL MANAGEMENT
-            // ==============================
-
-            setText(
-
-                "capital",
-
-                money(d.initial_capital)
-
-            );
-
-            setText(
-
-                "cash",
-
-                money(d.available_cash)
-
-            );
-
-            setText(
-
-                "equity",
-
-                money(d.equity)
-
-            );
-
-
-            // ==============================
-            // PROFIT AND LOSS
-            // ==============================
-
-            setPnl(
-
-                "total_pnl",
-
-                d.total_pnl
-
-            );
-
-            setPnl(
-
-                "daily_pnl",
-
-                d.daily_pnl
-
-            );
-
-            setPnl(
-
-                "running_pnl",
-
-                d.running_pnl
-
-            );
-
-
-            // ==============================
-            // TRADE PERFORMANCE
-            // ==============================
-
-            setText(
-
-                "total_trades",
-
-                d.total_trades
-
-            );
-
-            setText(
-
-                "wins",
-
-                d.winning_trades
-
-            );
-
-            setText(
-
-                "losses",
-
-                d.losing_trades
-
-            );
-
-            setText(
-
-                "win_rate",
-
-                Number(d.win_rate ?? 0).toFixed(2)
-
-                + "%"
-
-            );
-
-            setText(
-
-                "today_trades",
-
-                `${d.trades_today ?? 0}/` +
-
-                `${d.max_trades ?? "--"}`
-
-            );
-
-
-            // ==============================
-            // PROFIT LOCKING
-            // ==============================
-
-            setText(
-
-                "locked_profit",
-
-                d.locked_profit == null
-
-                    ? "Not Active"
-
-                    : money(d.locked_profit)
-
-            );
-
-
-            // ==============================
-            // POSITION AND HISTORY
-            // ==============================
-
-            updatePosition(d);
-
-            updateTrades(d.closed_trades);
-
-
-            // ==============================
-            // LAST UPDATE TIME
-            // ==============================
-
-            setText(
-
-                "last_updated",
-
-                "Dashboard update: " +
-
-                (d.last_update ?? "--")
-
-            );
-
-        }
-
-        catch (error) {
-
-            updateEntryMonitor({
-
-                ready: false,
-
-                message:
-
-                    "Dashboard connection lost. " +
-
-                    "Signal data unavailable."
-
-            }, {});
-
-            setStatus(
-
-                "websocket",
-
-                "UNKNOWN",
-
-                "yellow"
-
-            );
-
-            setStatus(
-
-                "engine",
-
-                "UNKNOWN",
-
-                "yellow"
-
-            );
-
-            setText(
-
-                "message",
-
-                "Dashboard unavailable. " +
-
-                "Previous values may be stale."
-
-            );
-
-        }
-
-        finally {
-
-            // Refresh dashboard every 5 seconds
-
-            setTimeout(
-
-                refreshDashboard,
-
-                5000
-
-            );
-
-        }
+        );
 
     }
 
 
-    // ======================================
-    // START DASHBOARD
-    // ======================================
+    const history = $("trades_body");
 
-    refreshDashboard();
+    history.replaceChildren();
+
+
+    const trades = Array.isArray(d.closed_trades)
+
+        ? d.closed_trades
+
+        : [];
+
+
+    if (!trades.length) {
+
+        emptyRow(
+            history,
+            "No closed trades yet",
+            9
+        );
+
+    }
+
+
+    [...trades].reverse().forEach(t => row(
+
+        history,
+
+        [
+
+            t.date,
+
+            t.side,
+
+            t.strike,
+
+            t.entry_time,
+
+            t.exit_time,
+
+            money(t.entry_price),
+
+            money(t.exit_price),
+
+            money(t.net_pnl),
+
+            t.exit_reason
+
+        ],
+
+        7,
+
+        !finite(t.net_pnl)
+
+            ? ""
+
+            : Number(t.net_pnl) >= 0
+
+                ? "green"
+
+                : "red"
+
+    ));
+
+}
+
+
+// ======================================
+// AUTO REFRESH DASHBOARD
+// ======================================
+
+async function refreshDashboard() {
+
+    try {
+
+        const response = await fetch(
+
+            "/api/status",
+
+            {
+
+                cache: "no-store",
+
+                credentials: "same-origin",
+
+                signal: AbortSignal.timeout(10000)
+
+            }
+
+        );
+
+
+        if (!response.ok) {
+
+            throw new Error(
+                "Dashboard unavailable"
+            );
+
+        }
+
+
+        const d = await response.json();
+
+
+        const running = (
+
+            d.engine_running === true
+
+            && d.engine_thread_alive === true
+
+        );
+
+
+        set(
+
+            "market",
+
+            d.market_status,
+
+            d.market_status === "MARKET OPEN"
+
+                ? "green"
+
+                : "yellow"
+
+        );
+
+
+        set(
+
+            "websocket",
+
+            d.websocket_connected
+
+                ? "CONNECTED"
+
+                : "DISCONNECTED",
+
+            d.websocket_connected
+
+                ? "green"
+
+                : "red"
+
+        );
+
+
+        set(
+
+            "engine",
+
+            running ? "RUNNING" : "STOPPED",
+
+            running ? "green" : "red"
+
+        );
+
+
+        set(
+
+            "source",
+
+            d.signal_source === "ANGEL_ONE"
+
+                ? "ANGEL ONE API + WEBSOCKET"
+
+                : d.signal_source || "INITIALIZING",
+
+            "blue"
+
+        );
+
+
+        set("current_time", d.current_time);
+
+        set("last_tick", d.last_tick);
+
+
+        // ==================================
+        // HISTORICAL DATA - NO LOCAL WARMUP
+        // ==================================
+
+        const count = Number(
+            d.completed_candles || 0
+        );
+
+        const required = Number(
+            d.required_candles || 0
+        );
+
+
+        const sourceReady = (
+
+            d.signal_source === "ANGEL_ONE"
+
+            && required > 0
+
+            && count >= required
+
+        );
+
+
+        set(
+
+            "history",
+
+            sourceReady
+
+                ? "READY (" + count + " historical candles)"
+
+                : required > 0
+
+                    ? "LOADING (" + count + " / " + required + ")"
+
+                    : "INITIALIZING",
+
+            sourceReady
+
+                ? "green"
+
+                : "yellow"
+
+        );
+
+
+        set(
+            "message",
+            d.engine_message
+        );
+
+
+        // SIGNAL MONITOR
+
+        updateMonitor(
+            d.entry_monitor,
+            d
+        );
+
+
+        // CAPITAL AND P&L
+
+        metric(
+            "capital",
+            money(d.initial_capital)
+        );
+
+        metric(
+            "cash",
+            money(d.available_cash)
+        );
+
+        metric(
+            "equity",
+            money(d.equity)
+        );
+
+        pnl(
+            "total_pnl",
+            d.total_pnl
+        );
+
+        pnl(
+            "daily_pnl",
+            d.daily_pnl
+        );
+
+        pnl(
+            "running_pnl",
+            d.running_pnl
+        );
+
+        metric(
+            "total_trades",
+            d.total_trades
+        );
+
+        metric(
+            "wins",
+            d.winning_trades,
+            "green"
+        );
+
+        metric(
+            "losses",
+            d.losing_trades,
+            "red"
+        );
+
+        metric(
+
+            "win_rate",
+
+            finite(d.win_rate)
+
+                ? Number(d.win_rate).toFixed(2) + "%"
+
+                : "--"
+
+        );
+
+        metric(
+
+            "today_trades",
+
+            (d.trades_today ?? "--")
+
+            + "/"
+
+            + (d.max_trades ?? "--")
+
+        );
+
+        metric(
+
+            "locked_profit",
+
+            d.locked_profit == null
+
+                ? "Not Active"
+
+                : money(d.locked_profit),
+
+            "blue"
+
+        );
+
+
+        updatePositions(d);
+
+
+        set(
+
+            "last_updated",
+
+            "Dashboard update: " +
+
+            (d.last_update ?? "--"),
+
+            "muted"
+
+        );
+
+    }
+
+    catch (error) {
+
+        for (const id of [
+
+            "market",
+
+            "websocket",
+
+            "engine",
+
+            "source",
+
+            "history"
+
+        ]) {
+
+            set(
+                id,
+                "UNKNOWN",
+                "yellow"
+            );
+
+        }
+
+
+        set(
+
+            "message",
+
+            "Dashboard connection unavailable",
+
+            "red"
+
+        );
+
+
+        updateMonitor({
+
+            ready: false,
+
+            message: "No live signal data available"
+
+        }, {});
+
+
+        set(
+
+            "last_updated",
+
+            "Connection lost — account and trade figures may be stale",
+
+            "yellow"
+
+        );
+
+    }
+
+    finally {
+
+        setTimeout(
+            refreshDashboard,
+            3000
+        );
+
+    }
+
+}
+
+
+// ======================================
+// START DASHBOARD
+// ======================================
+
+refreshDashboard();
 
 </script>
 
 </body>
 
 </html>
+
 """
 
 
@@ -2178,34 +1800,20 @@ def dashboard():
 
 
 # ==========================================
-# 11. START ENGINE INSIDE ACTIVE WEB WORKER
-# ==========================================
-
-@app.before_request
-def start_worker_engine():
-
-    start_engine_once()
-
-
-# ==========================================
-# 12. SERVER CONFIGURATION
+# 11. SERVER CONFIGURATION
 # ==========================================
 
 if __name__ == "__main__":
 
     start_engine_once()
 
-    port = int(
-
-        os.getenv("PORT", "8000")
-
-    )
-
     app.run(
 
         host="0.0.0.0",
 
-        port=port,
+        port=int(
+            os.getenv("PORT", "8000")
+        ),
 
         debug=False,
 
