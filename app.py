@@ -205,31 +205,65 @@ def health():
 
 # ==========================================
 # 08. DASHBOARD API
+# UPDATED ERROR HANDLING
 # ==========================================
 
-@app.route("/api/status")
+@app.route("/api/status", methods=["GET"])
 def api_status():
 
     if not authorized():
-
         return unauthorized()
 
     try:
 
-        data = engine.get_dashboard()
+        # Check dashboard method availability
+        dashboard_method = getattr(
+            engine,
+            "get_dashboard",
+            None
+        )
+
+        if not callable(dashboard_method):
+
+            app.logger.error(
+                "PaperEngine.get_dashboard() is missing"
+            )
+
+            return jsonify({
+                "status": "error",
+                "mode": "paper",
+                "error": "Dashboard method missing",
+                "engine_thread_alive": engine_alive()
+            }), 503
+
+        # Fetch actual dashboard data
+        data = dashboard_method()
+
+        if not isinstance(data, dict):
+
+            raise TypeError(
+                "Dashboard must return a dictionary"
+            )
+
+        data = dict(data)
 
         data["engine_thread_alive"] = engine_alive()
+        data["mode"] = "paper"
 
-        return jsonify(data)
+        return jsonify(data), 200
 
     except Exception:
-        app.logger.exception("DASHBOARD API ERROR")
+
+        app.logger.exception(
+            "DASHBOARD API ERROR"
+        )
 
         return jsonify({
-            "error": "Dashboard data unavailable"
+            "status": "error",
+            "mode": "paper",
+            "error": "Dashboard data unavailable",
+            "engine_thread_alive": engine_alive()
         }), 503
-
-
 # ==========================================
 # 09. LIVE DASHBOARD HTML
 # ==========================================
