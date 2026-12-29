@@ -223,15 +223,10 @@ def api_status():
         return jsonify(data)
 
     except Exception:
-
-        logger.exception(
-            "DASHBOARD API ERROR"
-        )
+        app.logger.exception("DASHBOARD API ERROR")
 
         return jsonify({
-
             "error": "Dashboard data unavailable"
-
         }), 503
 
 
