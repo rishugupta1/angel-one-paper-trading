@@ -1,6 +1,6 @@
 # ==========================================
 # ANGEL ONE PAPER TRADING DASHBOARD
-# NO LOCAL WARMUP COLLECTION
+# NO LOCAL WARMUP COLLECTION | VERIFIED SIGNAL AND ENTRY STATUS
 # ==========================================
 
 import os
@@ -317,6 +317,8 @@ h2 {
 }
 
 .section, .card {
+    min-width: 0;
+    overflow-wrap: anywhere;
     background: #151e30;
     border: 1px solid #263449;
     border-radius: 12px;
@@ -346,7 +348,7 @@ h2 {
 .status {
     display: grid;
     grid-template-columns:
-        repeat(auto-fit, minmax(220px, 1fr));
+        repeat(auto-fit, minmax(min(220px, 100%), 1fr));
     gap: 12px;
     line-height: 1.6;
 }
@@ -483,13 +485,23 @@ p {
     </div>
 
     <div>
-        Historical Indicator Data:
+        Indicator Data:
         <strong id="history">--</strong>
     </div>
 
     <div>
+        Scheduler:
+        <strong id="scheduler">--</strong>
+    </div>
+
+    <div>
+        Last Engine Heartbeat:
+        <span id="heartbeat">--</span>
+    </div>
+
+    <div>
         Status:
-        <span id="message">Connecting...</span>
+        <span id="message" aria-live="polite">Connecting...</span>
     </div>
 
 </div>
@@ -504,8 +516,8 @@ p {
     <h2>Live Strategy Monitor</h2>
 
     <div class="muted">
-        Latest evaluated completed 5-minute candle.
-        Signal is not a confirmed paper entry.
+        Verified completed 5-minute candle.
+        A 4/4 signal is not a confirmed paper entry.
     </div>
 
     <p>
@@ -530,9 +542,14 @@ p {
             <strong id="signal_window">--</strong>
         </div>
 
+        <div>
+            Signal Timing:
+            <strong id="signal_timing">--</strong>
+        </div>
+
     </div>
 
-    <p id="signal_reason" class="muted">
+    <p id="signal_reason" class="muted" aria-live="polite">
         Waiting for Angel One data...
     </p>
 
@@ -586,6 +603,24 @@ p {
 
     </div>
 
+</div>
+
+
+<!-- Actual entry attempt, independent of a strategy match. -->
+<div class="section">
+    <h2>Paper Entry Execution</h2>
+    <div class="status">
+        <div>Last Attempt: <strong id="execution_status">--</strong></div>
+        <div>Stage: <span id="execution_stage">--</span></div>
+        <div>Signal Candle: <span id="execution_candle">--</span></div>
+        <div>Attempt Time: <span id="execution_time">--</span></div>
+        <div>Option: <span id="execution_option">--</span></div>
+        <div>Option Quote: <span id="execution_premium">--</span></div>
+        <div>Failed / Halted: <span id="execution_failed">--</span></div>
+        <div>Skipped: <span id="execution_skipped">--</span></div>
+    </div>
+    <p id="execution_reason" class="muted" aria-live="polite">Waiting for engine data</p>
+    <p id="execution_failure" class="muted"></p>
 </div>
 
 
@@ -710,10 +745,60 @@ const number = v => finite(v)
 
 
 const money = v => finite(v)
-
     ? "₹" + number(v)
-
     : "--";
+
+function timestampMs(value) {
+    if (typeof value !== "string") return NaN;
+    const normalized = value.trim()
+        .replace(" ", "T")
+        .replace(/(\.\d{3})\d+(?=Z|[+-]\d{2}:?\d{2}$)/, "$1");
+    // Do not interpret a timezone-less timestamp in the phone's timezone.
+    if (!/(Z|[+-]\d{2}:?\d{2})$/.test(normalized)) return NaN;
+    return Date.parse(normalized);
+}
+
+function entryTiming(m, d) {
+    const candle = timestampMs(m.candle_end);
+    const now = timestampMs(d.current_time);
+    if (!m.ready || !Number.isFinite(candle) || !Number.isFinite(now)) {
+        return { label: "NOT VERIFIED", active: false };
+    }
+    if (now < candle) return { label: "WAITING", active: false };
+    // The engine permits entry only in the first minute after candle close.
+    if (now >= candle + 60000) return { label: "EXPIRED", active: false };
+    return { label: "WITHIN 1 MINUTE", active: true };
+}
+
+function updateExecution(execution, unavailable=false) {
+    const info = execution || {};
+    const a = info.last_attempt || {};
+    const status = a.status || (unavailable ? "UNKNOWN" : "NOT ATTEMPTED");
+    const color = status === "EXECUTED" ? "green"
+        : ["FAILED", "HALTED"].includes(status) ? "red" : "yellow";
+    const option = [
+        a.side, a.strike, a.symbol
+    ].filter(v => v != null && v !== "").join(" | ");
+
+    set("execution_status", status, color);
+    set("execution_stage", a.stage);
+    set("execution_candle", a.candle_end);
+    set("execution_time", a.attempt_time);
+    set("execution_option", option || "--");
+    set("execution_premium", money(a.premium));
+    set("execution_failed", info.failed_attempts);
+    set("execution_skipped", info.skipped_attempts);
+    set("execution_reason", a.reason
+        || (unavailable ? "Execution status unavailable"
+            : a.status === "PENDING" ? "Entry checks in progress"
+            : "No paper entry attempt reported"), "muted");
+
+    const failure = info.last_failure;
+    set("execution_failure", failure
+        ? "Last unsuccessful attempt: " + [failure.status, failure.reason, failure.attempt_time]
+            .filter(Boolean).join(" | ")
+        : "", "muted");
+}
 
 
 function set(id, value, color="") {
@@ -1149,6 +1234,8 @@ function updateMonitor(m, d) {
     );
 
 
+    const timing = entryTiming(m, d);
+    set("signal_timing", timing.label, timing.active ? "green" : "yellow");
     const last = m.last_evaluated;
 
 
@@ -1229,7 +1316,9 @@ function updateMonitor(m, d) {
 
             "signal_reason",
 
-            m.message || "Waiting for verified Angel One data",
+            (/unavailable|missing|invalid|rejected|AB\d+|AG\d+|error/i.test(d.history_status || "")
+                ? d.history_status
+                : m.message || "Waiting for verified Angel One data"),
 
             "muted"
 
@@ -1286,30 +1375,38 @@ function updateMonitor(m, d) {
     );
 
 
-    const reason =
+    const latestAttempt = d.entry_execution?.last_attempt;
+    const sameCandle = latestAttempt
+        && Number.isFinite(timestampMs(latestAttempt.candle_end))
+        && timestampMs(latestAttempt.candle_end) === timestampMs(m.candle_end);
 
-        !windowOpen
-
-            ? "Entry window closed"
-
-        : d.position
-
-            ? "Paper position already open"
-
-        : finite(d.trades_today)
-
-            && finite(d.max_trades)
-
-            && Number(d.trades_today) >= Number(d.max_trades)
-
-            ? "Maximum daily trades reached"
-
-        : signal === "NO ENTRY SIGNAL"
-
-            ? "Waiting for all 4 conditions to match"
-
-            : "All conditions matched. Existing execution checks still apply.";
-
+    let reason;
+    if (sameCandle && latestAttempt.status === "EXECUTED") {
+        reason = "Paper entry executed for this candle: "
+            + (latestAttempt.reason || latestAttempt.side || "completed");
+    } else if (sameCandle && latestAttempt.status === "PENDING") {
+        reason = "Entry attempt in progress: " + (latestAttempt.stage || "checking");
+    } else if (!windowOpen) {
+        reason = "Entry window closed — no new entry.";
+    } else if (d.position) {
+        reason = "Paper position already open.";
+    } else if (finite(d.trades_today) && finite(d.max_trades)
+            && Number(d.trades_today) >= Number(d.max_trades)) {
+        reason = "Maximum daily trades reached.";
+    } else if (/Daily Profit Lock Activated/i.test(d.engine_message || "")) {
+        reason = "Daily profit lock activated.";
+    } else if (signal === "NO ENTRY SIGNAL") {
+        reason = "Waiting for all 4 conditions to match.";
+    } else if (sameCandle && ["FAILED", "SKIPPED", "HALTED"].includes(latestAttempt.status)) {
+        reason = "Entry " + latestAttempt.status.toLowerCase() + ": "
+            + (latestAttempt.reason || "Check execution details.");
+    } else if (!timing.active) {
+        reason = timing.label === "EXPIRED"
+            ? "4/4 signal matched, but the one-minute entry window for this candle has expired."
+            : "4/4 signal matched, but signal timing is not verified.";
+    } else {
+        reason = "4/4 signal matched. Awaiting engine execution checks.";
+    }
 
     set(
         "signal_reason",
@@ -1459,6 +1556,9 @@ function updatePositions(d) {
 
 async function refreshDashboard() {
 
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    let responseStatus = null;
     try {
 
         const response = await fetch(
@@ -1471,13 +1571,14 @@ async function refreshDashboard() {
 
                 credentials: "same-origin",
 
-                signal: AbortSignal.timeout(10000)
+                signal: controller.signal
 
             }
 
         );
 
 
+        responseStatus = response.status;
         if (!response.ok) {
 
             throw new Error(
@@ -1537,9 +1638,9 @@ async function refreshDashboard() {
 
             "engine",
 
-            running ? "RUNNING" : "STOPPED",
+            running ? "RUNNING" : d.engine_thread_alive === true ? "IDLE / STARTING" : "STOPPED",
 
-            running ? "green" : "red"
+            running ? "green" : d.engine_thread_alive === true ? "yellow" : "red"
 
         );
 
@@ -1550,7 +1651,7 @@ async function refreshDashboard() {
 
             d.signal_source === "ANGEL_ONE"
 
-                ? "ANGEL ONE API + WEBSOCKET"
+                ? "ANGEL ONE API + WEBSOCKET (NO LOCAL WARMUP)"
 
                 : d.signal_source || "INITIALIZING",
 
@@ -1564,52 +1665,26 @@ async function refreshDashboard() {
         set("last_tick", d.last_tick);
 
 
-        // ==================================
-        // HISTORICAL DATA - NO LOCAL WARMUP
-        // ==================================
+        // Indicator status reflects verified data, not a local warmup counter.
+        const monitor = d.entry_monitor || {};
+        const verified = monitor.ready === true && monitor.feed_fresh === true
+            && d.websocket_connected === true;
+        const historyStatus = d.history_status || monitor.message || "";
+        const dataError = /unavailable|missing|invalid|rejected|AB\d+|AG\d+|error/i
+            .test(historyStatus);
+        const indicatorState = verified ? "VERIFIED"
+            : dataError ? "UNAVAILABLE" : "WAITING FOR DATA";
 
-        const count = Number(
-            d.completed_candles || 0
-        );
-
-        const required = Number(
-            d.required_candles || 0
-        );
-
-
-        const sourceReady = (
-
-            d.signal_source === "ANGEL_ONE"
-
-            && required > 0
-
-            && count >= required
-
-        );
-
-
-        set(
-
-            "history",
-
-            sourceReady
-
-                ? "READY (" + count + " historical candles)"
-
-                : required > 0
-
-                    ? "LOADING (" + count + " / " + required + ")"
-
-                    : "INITIALIZING",
-
-            sourceReady
-
-                ? "green"
-
-                : "yellow"
-
-        );
-
+        set("history", indicatorState, verified ? "green" : dataError ? "red" : "yellow");
+        $("history").title = historyStatus || "Waiting for verified indicator inputs";
+        set("scheduler",
+            d.engine_thread_alive === true && d.scheduler_running === true ? "ACTIVE"
+                : d.engine_thread_alive === true ? "STARTING / IDLE" : "STOPPED",
+            d.engine_thread_alive === true && d.scheduler_running === true ? "green" : "yellow");
+        set("heartbeat", d.last_heartbeat
+            ? d.last_heartbeat + (finite(d.heartbeat_age_seconds)
+                ? " (" + Math.max(0, Math.round(Number(d.heartbeat_age_seconds))) + "s ago)" : "")
+            : "--");
 
         set(
             "message",
@@ -1619,10 +1694,8 @@ async function refreshDashboard() {
 
         // SIGNAL MONITOR
 
-        updateMonitor(
-            d.entry_monitor,
-            d
-        );
+        updateMonitor(d.entry_monitor, d);
+        updateExecution(d.entry_execution);
 
 
         // CAPITAL AND P&L
@@ -1741,8 +1814,11 @@ async function refreshDashboard() {
             "engine",
 
             "source",
-
-            "history"
+            "history",
+            "scheduler",
+            "heartbeat",
+            "current_time",
+            "last_tick"
 
         ]) {
 
@@ -1759,7 +1835,9 @@ async function refreshDashboard() {
 
             "message",
 
-            "Dashboard connection unavailable",
+            responseStatus === 503 ? "Dashboard API unavailable (503)"
+                : responseStatus === 401 ? "Dashboard authentication required (401)"
+                : "Dashboard connection unavailable",
 
             "red"
 
@@ -1771,8 +1849,9 @@ async function refreshDashboard() {
             ready: false,
 
             message: "No live signal data available"
-
         }, {});
+        $("history").title = "";
+        updateExecution(null, true);
 
 
         set(
@@ -1789,6 +1868,7 @@ async function refreshDashboard() {
 
     finally {
 
+        clearTimeout(timeout);
         setTimeout(
             refreshDashboard,
             3000

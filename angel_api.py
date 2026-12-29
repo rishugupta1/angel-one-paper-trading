@@ -1,6 +1,6 @@
 ﻿# =========================================
 # ANGEL ONE API & WEBSOCKET ENGINE
-# WITH LIVE STRATEGY MONITOR
+# WITH LIVE STRATEGY MONITOR - DIRECT INDICATOR RECOVERY
 # =========================================
 
 import re
@@ -67,35 +67,90 @@ def now_ist():
 # =========================================
 
 def safe_error(value):
-
+    # Never expose credentials, headers or token-bearing SDK error bodies.
     text = str(value)
-
-    match = re.search(
-        r"\b(?:AB|AG)[0-9]{4,5}\b",
-        text
-    )
-
+    match = re.search(r"\b(?:AB|AG)[0-9]{4,5}\b", text, re.IGNORECASE)
     if match:
-        return match.group(0)
-
-    errors = [
+        return match.group(0).upper()
+    lower = text.lower()
+    labels = (
+        ("rate_limit", "RATE_LIMIT"),
         ("429", "RATE_LIMIT"),
+        ("exceeding access rate", "RATE_LIMIT"),
+        ("too many requests", "RATE_LIMIT"),
+        ("rate limit", "RATE_LIMIT"),
+        ("unauthorized", "UNAUTHORIZED"),
         ("401", "UNAUTHORIZED"),
+        ("forbidden", "FORBIDDEN"),
         ("403", "FORBIDDEN"),
+        ("token expired", "TOKEN_EXPIRED"),
+        ("token_expired", "TOKEN_EXPIRED"),
         ("timeout", "TIMEOUT"),
         ("timed out", "TIMEOUT"),
-        ("token expired", "TOKEN_EXPIRED"),
         ("connection reset", "CONNECTION_RESET"),
+        ("connection_reset", "CONNECTION_RESET"),
         ("closed", "CONNECTION_CLOSED"),
-        ("reconnect", "RECONNECT_ERROR")
-    ]
-
-    for word, label in errors:
-
-        if word in text.lower():
+        ("reconnect", "RECONNECT_ERROR"),
+    )
+    for word, label in labels:
+        if word in lower:
             return label
-
+    known_labels = {
+        "INVALID_RESPONSE", "INVALID_CANDLE_DATA", "NO_DATA",
+        "DUPLICATE_CANDLES", "REJECTED", "CACHE_UNAVAILABLE",
+        "INVALID_CANDLE_RANGE", "INVALID_HISTORY_INTERVAL"
+    }
+    if isinstance(value, dict):
+        if not value.get("status"):
+            return "REJECTED"
+    for label in known_labels:
+        if lower == label.lower() or lower.endswith(": " + label.lower()):
+            return label
     return type(value).__name__
+
+
+def history_error(exc):
+    message = str(exc)
+    allowed = {
+        "NIFTY WebSocket disconnected or stale",
+        "Feed became stale during calculation",
+        "Insufficient historical indicator data",
+        "Latest completed candle unavailable",
+        "Historical session candles missing",
+        "Previous session pivot data missing",
+        "Previous session candle unavailable",
+        "Invalid candle data",
+        "Signal unavailable",
+        "Indicators not ready",
+        "Indicator value unavailable",
+        "Entry monitor differs from strategy",
+        "Invalid signal flags",
+        "Invalid completed candle time",
+    }
+    if message in allowed:
+        return message
+    if message.startswith(("Historical request rejected:", "Historical API unavailable:")):
+        return message.split(":", 1)[0] + ": " + safe_error(exc)
+    return safe_error(exc)
+
+
+def as_ist(value):
+    # Angel One timestamps may be offset-aware or naive exchange-local times.
+    stamp = pd.Timestamp(value)
+    if pd.isna(stamp):
+        raise ValueError("Invalid candle timestamp")
+    if stamp.tzinfo is None:
+        return stamp.tz_localize(C.IST)
+    return stamp.tz_convert(C.IST)
+
+
+def validate_signal_flags(signal):
+    for key in ("BUY_CE", "BUY_PE", "EXIT_CE", "EXIT_PE"):
+        value = signal[key]
+        if not isinstance(value, (bool, np.bool_, int, np.integer, float, np.floating)):
+            raise ValueError("Invalid signal flags")
+        if not np.isfinite(value) or value not in (0, 1):
+            raise ValueError("Invalid signal flags")
 
 
 # =========================================
@@ -486,157 +541,96 @@ class AngelAPI:
     # HISTORICAL CANDLES
     # =====================================
 
-    def fetch_candles(
-        self,
-        exchange,
-        token,
-        interval,
-        start,
-        end,
-        refresh=False
-    ):
-
+    def fetch_candles(self, exchange, token, interval, start, end, refresh=False):
+        """Fetch verified exchange candles; cache is optional, never a source of invented data."""
         if self.smart_api is None:
+            raise RuntimeError("Angel One login required")
 
-            raise RuntimeError(
-                "Angel One login required"
-            )
+        start = as_ist(start)
+        end = as_ist(end)
+        if start > end:
+            raise RuntimeError("Historical API unavailable: INVALID_CANDLE_RANGE")
 
         params = {
-
             "exchange": exchange,
-
             "symboltoken": str(token),
-
             "interval": interval,
-
-            "fromdate": pd.Timestamp(
-                start
-            ).strftime("%Y-%m-%d %H:%M"),
-
-            "todate": pd.Timestamp(
-                end
-            ).strftime("%Y-%m-%d %H:%M")
-
+            "fromdate": start.strftime("%Y-%m-%d %H:%M"),
+            "todate": end.strftime("%Y-%m-%d %H:%M"),
         }
-
         key = hashlib.sha256(
-
-            json.dumps(
-                params,
-                sort_keys=True
-            ).encode()
-
+            json.dumps(params, sort_keys=True).encode()
         ).hexdigest()
 
-        rows = (
-
-            None
-
-            if refresh
-
-            else self.storage.get_cache(key)
-
-        )
-
-        if not rows:
-
-            time.sleep(C.REQUEST_DELAY)
-
+        def parse_rows(rows):
+            if not isinstance(rows, (list, tuple)):
+                raise RuntimeError("Historical API unavailable: INVALID_RESPONSE")
+            if not rows:
+                return empty_candles()
             try:
-
-                response = (
-                    self.smart_api.getCandleData(params)
+                df = pd.DataFrame(
+                    rows, columns=["datetime", "open", "high", "low", "close", "volume"]
                 )
-
-            except Exception as exc:
-
-                code = safe_error(exc)
-
-                logger.warning(
-                    "Historical API failed: %s",
-                    code
+                df["datetime"] = pd.DatetimeIndex(
+                    [as_ist(value) for value in df["datetime"]]
                 )
+                for name in list(C.OHLC) + ["volume"]:
+                    df[name] = pd.to_numeric(df[name], errors="coerce")
+                df = df.set_index("datetime").sort_index()
+                df = df.loc[(df.index >= start) & (df.index <= end)]
+                if df.index.has_duplicates:
+                    raise RuntimeError("Historical API unavailable: DUPLICATE_CANDLES")
+                checked = valid_candles(df)
+                if len(checked) != len(df):
+                    raise RuntimeError("Historical API unavailable: INVALID_CANDLE_DATA")
+                return checked
+            except RuntimeError:
+                raise
+            except Exception:
+                raise RuntimeError("Historical API unavailable: INVALID_CANDLE_DATA") from None
 
-                raise RuntimeError(
-                    "Historical API unavailable: " + code
-                ) from None
+        # Read only when the caller explicitly permits a cache hit (closed sessions).
+        # A corrupt/unavailable cache must not prevent a fresh broker request.
+        if not refresh:
+            try:
+                cached_rows = self.storage.get_cache(key)
+                if cached_rows:
+                    cached = parse_rows(cached_rows)
+                    if not cached.empty:
+                        return cached
+            except Exception:
+                logger.warning("Historical cache unavailable; fetching Angel One data")
 
-            if (
+        time.sleep(max(0.0, float(C.REQUEST_DELAY)))
 
-                not isinstance(response, dict)
+        try:
+            response = self.smart_api.getCandleData(params)
+        except Exception as exc:
+            code = safe_error(exc)
+            logger.warning("Historical API failed: %s", code)
+            raise RuntimeError("Historical API unavailable: " + code) from None
 
-                or not response.get("status")
+        if not isinstance(response, dict):
+            raise RuntimeError("Historical API unavailable: INVALID_RESPONSE")
+        if not response.get("status"):
+            code = safe_error(response)
+            logger.warning("Historical request rejected: %s", code)
+            raise RuntimeError("Historical request rejected: " + code)
 
-            ):
+        rows = response.get("data")
+        if rows is None:
+            rows = []
+        frame = parse_rows(rows)
 
-                code = safe_error(response)
+        # Do not persist incomplete/live-range responses as reusable closed data.
+        # Current-session callers always use refresh=True.
+        if not refresh and not frame.empty:
+            try:
+                self.storage.put_cache(key, rows)
+            except Exception:
+                logger.warning("Historical cache write unavailable; using verified API data")
 
-                logger.warning(
-                    "Historical request rejected: %s",
-                    code
-                )
-
-                raise RuntimeError(
-                    "Historical request rejected: " + code
-                )
-
-            rows = response.get("data") or []
-
-            if rows:
-
-                self.storage.put_cache(
-                    key,
-                    rows
-                )
-
-        if not rows:
-
-            return empty_candles()
-
-        df = pd.DataFrame(
-
-            rows,
-
-            columns=[
-
-                "datetime",
-                "open",
-                "high",
-                "low",
-                "close",
-                "volume"
-
-            ]
-
-        )
-
-        df["datetime"] = pd.to_datetime(
-
-            df["datetime"],
-
-            utc=True
-
-        ).dt.tz_convert(C.IST)
-
-        for col in C.OHLC + ["volume"]:
-
-            df[col] = pd.to_numeric(
-                df[col],
-                errors="coerce"
-            )
-
-        df = df.set_index(
-            "datetime"
-        ).sort_index()
-
-        if df.index.has_duplicates:
-
-            raise RuntimeError(
-                "Duplicate historical candles"
-            )
-
-        return valid_candles(df)
+        return frame
 
 
     # =====================================
@@ -2522,16 +2516,14 @@ class AngelOnlyAPI(AngelAPI):
     HISTORY_MINIMUM = C.EMA_SLOW
 
     def __init__(self, storage):
-
         super().__init__(storage)
-
         self.history = empty_candles()
-
         self.latest_signal = None
-
         self.latest_signal_bar = None
-
-        self.history_status = "Loading Angel One history"
+        self.history_status = "Waiting for Angel One indicator data"
+        self.history_seed_ready = False
+        self.history_seed_force_refresh = False
+        self.history_lock = threading.RLock()
 
 
     # =====================================
@@ -2558,62 +2550,26 @@ class AngelOnlyAPI(AngelAPI):
     # =====================================
 
     def on_data(self, wsapp, message):
-
         try:
-
             if (
-
                 int(message["exchange_type"]) == 1
-
-                and str(message["token"]) == C.NIFTY_TOKEN
-
+                and str(message["token"]) == str(C.NIFTY_TOKEN)
             ):
-
-                timestamp = self.exchange_time(
-                    message["exchange_timestamp"]
-                )
-
-                price = float(
-                    message["last_traded_price"]
-                ) / 100
-
+                timestamp = self.exchange_time(message["exchange_timestamp"])
+                price = float(message["last_traded_price"]) / 100
                 if not np.isfinite(price) or price <= 0:
-
                     return
-
-                if not self.is_fresh(
-                    timestamp,
-                    C.WS_GAP_SECONDS
-                ):
-
+                if not self.is_fresh(timestamp, C.WS_GAP_SECONDS):
                     return
-
                 if not self.market_start <= timestamp < self.market_end:
-
                     return
-
                 with self.lock:
-
                     if self.connected and not self.closing:
-
-                        if (
-
-                            self.last_tick is None
-
-                            or timestamp >= self.last_tick
-
-                        ):
-
+                        if self.last_tick is None or timestamp >= self.last_tick:
                             self.last_tick = timestamp
-
                 return
-
         except (KeyError, ValueError, TypeError, OverflowError):
-
             return
-
-        # Existing live option premium logic
-
         return super().on_data(wsapp, message)
 
 
@@ -2622,109 +2578,88 @@ class AngelOnlyAPI(AngelAPI):
     # =====================================
 
     def update_history(self, bar_end):
+        """Load verified previous sessions once, then request only missing closed bars."""
+        bar_end = as_ist(bar_end)
+        if (
+            bar_end != bar_end.floor("5min")
+            or not self.market_start < bar_end <= self.market_end
+            or bar_end > now_ist().floor("5min")
+        ):
+            raise RuntimeError("Invalid completed candle time")
+
+        if C.INTERVAL != "FIVE_MINUTE":
+            raise RuntimeError("Historical API unavailable: INVALID_HISTORY_INTERVAL")
 
         last_open = bar_end - BAR_DURATION
+        expected = pd.date_range(self.market_start, last_open, freq="5min")
 
-        with self.lock:
+        def sanitize(frame):
+            if frame.empty:
+                empty = empty_candles()
+                empty.index = pd.DatetimeIndex([], tz=C.IST, name="datetime")
+                return empty
+            frame = frame[~frame.index.duplicated(keep="last")].sort_index()
+            minutes = frame.index.hour * 60 + frame.index.minute
+            frame = frame.loc[
+                (frame.index < bar_end)
+                & (frame.index.weekday < 5)
+                & (minutes >= 555)
+                & (minutes < 930)
+                & (frame.index == frame.index.floor("5min"))
+            ]
+            return valid_candles(frame)
 
-            history = self.history.copy()
+        def retain(frame):
+            with self.lock:
+                self.history = frame
+                self.history_status = (
+                    f"Angel One indicator candles verified: {len(frame)}"
+                )
 
-        expected = pd.date_range(
-            self.market_start,
-            last_open,
-            freq="5min"
-        )
+        with self.history_lock:
+            with self.lock:
+                history = self.history.copy()
 
-        missing = expected.difference(history.index)
+            # Previous completed sessions: reusable broker-verified cache.
+            # Keep the seed even if a later today's-candle request fails.
+            if not self.history_seed_ready:
+                start = self.today - pd.Timedelta(days=self.HISTORY_DAYS) + pd.Timedelta(hours=9, minutes=15)
+                end = self.today - pd.Timedelta(days=1) + pd.Timedelta(hours=15, minutes=29)
+                previous = self.fetch_candles(
+                    C.EXCHANGE, C.NIFTY_TOKEN, C.INTERVAL, start, end,
+                    refresh=self.history_seed_force_refresh
+                )
+                history = sanitize(pd.concat([history, previous]))
+                retain(history)
+                prior = history.loc[history.index < self.market_start]
+                if len(prior) < self.HISTORY_MINIMUM:
+                    # Do not repeatedly consume a cached partial seed.
+                    self.history_seed_force_refresh = True
+                    raise RuntimeError("Insufficient historical indicator data")
+                self.history_seed_ready = True
 
-        if (
-
-            len(history) >= self.HISTORY_MINIMUM
-
-            and last_open in history.index
-
-            and not len(missing)
-
-        ):
-
-            return history.loc[history.index < bar_end]
-
-        if len(history) < self.HISTORY_MINIMUM:
-
-            start = self.today - pd.Timedelta(
-                days=self.HISTORY_DAYS
-            )
-
-        else:
-
-            start = min(
-
-                history.index[-1] + BAR_DURATION,
-
-                last_open
-
-            )
-
+            # Current session: never use the persistent request cache.
+            # For restart recovery, request 09:15 through current bar.
+            # On subsequent bars, fetch only from the earliest gap.
+            missing = expected.difference(history.index)
             if len(missing):
+                fetched = self.fetch_candles(
+                    C.EXCHANGE, C.NIFTY_TOKEN, C.INTERVAL,
+                    missing[0], bar_end - pd.Timedelta(minutes=1),
+                    refresh=True
+                )
+                history = sanitize(pd.concat([history, fetched]))
+                retain(history)
 
-                start = min(start, missing[0])
+            frame = history.loc[history.index < bar_end].copy()
+            if len(frame) < self.HISTORY_MINIMUM:
+                raise RuntimeError("Insufficient historical indicator data")
+            if last_open not in frame.index:
+                raise RuntimeError("Latest completed candle unavailable")
+            if len(expected.difference(frame.index)):
+                raise RuntimeError("Historical session candles missing")
 
-
-        fetched = self.fetch_candles(
-
-            C.EXCHANGE,
-
-            C.NIFTY_TOKEN,
-
-            C.INTERVAL,
-
-            start,
-
-            bar_end - pd.Timedelta(minutes=1),
-
-            refresh=True
-
-        )
-
-        frame = pd.concat([history, fetched])
-
-        frame = frame[
-            ~frame.index.duplicated(keep="last")
-        ].sort_index()
-
-        minutes = (
-
-            frame.index.hour * 60
-
-            + frame.index.minute
-
-        )
-
-        frame = frame[
-
-            (frame.index < bar_end)
-
-            & (frame.index.weekday < 5)
-
-            & (minutes >= 555)
-
-            & (minutes < 930)
-
-            & (frame.index == frame.index.floor("5min"))
-
-        ]
-
-        frame = valid_candles(frame)
-
-        with self.lock:
-
-            self.history = frame
-
-            self.history_status = (
-                f"Angel One history loaded: {len(frame)}"
-            )
-
-        return frame
+            return frame
 
 
     # =====================================
@@ -2732,28 +2667,17 @@ class AngelOnlyAPI(AngelAPI):
     # =====================================
 
     def load_saved_candles(self):
-
+        # Compatibility with previous PaperEngine versions.
+        # No waiting for locally generated candles.
+        cutoff = min(now_ist().floor("5min"), self.market_end)
+        if cutoff <= self.market_start:
+            return
         try:
-
-            self.update_history(
-
-                min(
-                    now_ist().floor("5min"),
-                    self.market_end
-                )
-
-            )
-
-            logger.warning(self.history_status)
-
+            self.update_history(cutoff)
         except Exception as exc:
-
-            self.history_status = (
-                "Angel One history unavailable: "
-                + safe_error(exc)
-            )
-
-            logger.warning(self.history_status)
+            with self.lock:
+                self.history_status = "Angel One history unavailable: " + history_error(exc)
+            logger.warning("%s", self.history_status)
 
 
     # =====================================
@@ -2761,161 +2685,55 @@ class AngelOnlyAPI(AngelAPI):
     # =====================================
 
     def get_signal(self, bar_end):
-
-        if not self.connected or not self.is_fresh(
-            self.last_tick,
-            C.WS_GAP_SECONDS
-        ):
-
-            raise RuntimeError(
-                "NIFTY WebSocket disconnected or stale"
-            )
-
+        bar_end = as_ist(bar_end)
         try:
+            if not self.connected or not self.is_fresh(self.last_tick, C.WS_GAP_SECONDS):
+                raise RuntimeError("NIFTY WebSocket disconnected or stale")
 
             frame = self.update_history(bar_end)
 
-            if len(frame) < self.HISTORY_MINIMUM:
-
-                raise RuntimeError(
-                    "Insufficient historical indicator data"
-                )
-
-            last_open = bar_end - BAR_DURATION
-
-            if last_open not in frame.index:
-
-                raise RuntimeError(
-                    "Latest completed candle unavailable"
-                )
-
-            expected = pd.date_range(
-
-                self.market_start,
-
-                last_open,
-
-                freq="5min"
-
-            )
-
-            if len(expected.difference(frame.index)):
-
-                raise RuntimeError(
-                    "Historical session candles missing"
-                )
-
-            if None in (
-
-                self.previous_high,
-
-                self.previous_low,
-
-                self.previous_close
-
-            ):
-
-                raise RuntimeError(
-                    "Previous session pivot data missing"
-                )
-
+            if None in (self.previous_high, self.previous_low, self.previous_close):
+                raise RuntimeError("Previous session pivot data missing")
 
             signals = calculate_strategy(
-
-                frame,
-
-                self.previous_high,
-
-                self.previous_low,
-
-                self.previous_close
-
+                frame, self.previous_high, self.previous_low, self.previous_close
             )
+            # calculate_strategy in the supplied project returns candle-close timestamps.
+            if bar_end not in signals.index or signals.index.has_duplicates:
+                raise RuntimeError("Signal unavailable")
 
             signal = signals.loc[bar_end]
+            validate_signal_flags(signal)
+            monitor = build_entry_monitor(signal, bar_end)
 
-            build_entry_monitor(signal, bar_end)
-
-
-            if not self.connected or not self.is_fresh(
-
-                self.last_tick,
-
-                C.WS_GAP_SECONDS
-
-            ):
-
-                raise RuntimeError(
-                    "Feed became stale during calculation"
-                )
-
+            if not self.connected or not self.is_fresh(self.last_tick, C.WS_GAP_SECONDS):
+                raise RuntimeError("Feed became stale during calculation")
 
             with self.lock:
-
                 self.latest_signal = signal.copy()
-
                 self.latest_signal_bar = bar_end
-
                 self.last_evaluated_signal = {
-
                     "candle_end": str(bar_end),
-
                     "buy_ce": bool(signal["BUY_CE"]),
-
-                    "buy_pe": bool(signal["BUY_PE"])
-
+                    "buy_pe": bool(signal["BUY_PE"]),
                 }
-
+                self.history_status = (
+                    f"Indicator data ready | {monitor['signal']}"
+                )
 
             logger.warning(
-
-                "SIGNAL CHECKED | %s | CE=%s | PE=%s",
-
-                bar_end,
-
-                bool(signal["BUY_CE"]),
-
-                bool(signal["BUY_PE"])
-
+                "SIGNAL CHECKED | %s | CE=%s/4 | PE=%s/4",
+                bar_end, monitor["ce"]["matched"], monitor["pe"]["matched"]
             )
-
             return signal
 
         except Exception as exc:
-
-            message = safe_error(exc)
-
-            if isinstance(exc, RuntimeError) and str(exc).startswith((
-
-                "Historical API unavailable:",
-
-                "Historical request rejected:",
-
-                "Insufficient historical",
-
-                "Latest completed candle",
-
-                "Historical session candles",
-
-                "Previous session pivot",
-
-                "Feed became stale"
-
-            )):
-
-                message = str(exc)
-
-            logger.warning(
-                "Angel One signal unavailable: %s",
-                message
-            )
-
+            message = history_error(exc)
             with self.lock:
-
-                self.history_status = (
-                    "Signal unavailable: " + message
-                )
-
+                self.latest_signal = None
+                self.latest_signal_bar = None
+                self.history_status = "Signal unavailable: " + message
+            logger.warning("Angel One signal unavailable: %s", message)
             raise
 
 
@@ -2924,101 +2742,52 @@ class AngelOnlyAPI(AngelAPI):
     # =====================================
 
     def get_status(self):
-
         now = now_ist()
-
-        cutoff = min(
-            now.floor("5min"),
-            self.market_end
-        )
-
+        cutoff = min(now.floor("5min"), self.market_end)
         with self.lock:
-
-            monitor = {
-
-                "ready": False,
-
-                "candle_end": str(cutoff),
-
-                "message": self.history_status
-
-            }
-
-            if (
-
-                self.latest_signal_bar == cutoff
-
-                and self.latest_signal is not None
-
-            ):
-
-                monitor = build_entry_monitor(
-
-                    self.latest_signal,
-
-                    cutoff
-
-                )
-
-
-            monitor["feed_fresh"] = bool(
-
+            fresh = bool(
                 self.connected
-
                 and self.market_start <= now < self.market_end
-
-                and self.is_fresh(
-                    self.last_tick,
-                    C.WS_GAP_SECONDS
-                )
-
+                and self.is_fresh(self.last_tick, C.WS_GAP_SECONDS)
             )
+            monitor = {
+                "ready": False,
+                "candle_end": str(cutoff),
+                "message": self.history_status if fresh else "Waiting for fresh WebSocket data",
+            }
+            if fresh and self.latest_signal_bar is not None and self.latest_signal_bar != cutoff:
+                monitor["message"] = "Waiting for latest completed candle"
+            if (
+                fresh
+                and self.latest_signal_bar == cutoff
+                and self.latest_signal is not None
+            ):
+                monitor = build_entry_monitor(self.latest_signal, cutoff)
 
+            monitor["feed_fresh"] = fresh
+            # Entry window is based on configured timing; the engine also checks
+            # the one-minute signal deadline, paper wallet and risk state.
             monitor["entry_window"] = bool(
-
                 now.date() == self.today.date()
-
-                and C.ENTRY_START
-                <= now.floor("min").time()
-                <= C.LAST_ENTRY
-
+                and self.market_start <= now < self.market_end
+                and C.ENTRY_START <= now.floor("min").time() <= C.LAST_ENTRY
+                and now.time() < C.SQUARE_OFF
             )
-
-            monitor["last_evaluated"] = (
-                self.last_evaluated_signal
-            )
-
+            monitor["last_evaluated"] = self.last_evaluated_signal
 
             return {
-
                 "signal_source": "ANGEL_ONE",
-
                 "websocket_connected": self.connected,
-
-                "last_tick": (
-
-                    str(self.last_tick)
-
-                    if self.last_tick is not None
-
-                    else None
-
-                ),
-
+                "last_tick": str(self.last_tick) if self.last_tick is not None else None,
                 "completed_candles": len(self.history),
-
                 "required_candles": self.HISTORY_MINIMUM,
-
+                "local_warmup_required": False,
+                "history_status": self.history_status,
                 "connection_attempts": self.connection_attempts,
-
                 "connection_streak": self.connection_streak,
-
                 "recovery_requests": 0,
-
                 "last_socket_error": self.last_socket_error,
-
-                "entry_monitor": monitor
-
+                "entry_monitor": monitor,
             }
 
 
