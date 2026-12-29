@@ -1,12 +1,14 @@
-# =========================================
+# ==========================================
 # MAIN ANGEL ONE PAPER TRADING ENGINE
-# =========================================
+# WITH ENTRY EXECUTION DIAGNOSTICS
+# ==========================================
 
 import json
 import copy
 import time
 import threading
 import logging
+import re
 
 from datetime import time as clock
 
@@ -25,13 +27,14 @@ from strategy import (
 )
 
 
-# =========================================
+# ==========================================
 # 01. LOGGING CONFIGURATION
-# =========================================
+# ==========================================
 
 logger = logging.getLogger("paper_engine")
 
 SESSION_RETRY_DELAY = 60
+
 SCHEDULER_CHECK_INTERVAL = 15
 
 
@@ -39,16 +42,77 @@ class EngineHalt(RuntimeError):
     pass
 
 
-# =========================================
-# 02. MARKET HOLIDAY CALENDAR
-# =========================================
+# ==========================================
+# 02. SAFE ERROR DIAGNOSTICS
+# ==========================================
+
+def diagnostic_error(exc):
+
+    message = str(exc)
+
+    known_errors = {
+
+        "Fresh option premium unavailable",
+
+        "WebSocket disconnected",
+
+        "Option subscription failed",
+
+        "Current exchange lot size differs from configured quantity",
+
+        "Option contract expired",
+
+        "NIFTY WebSocket disconnected or stale",
+
+        "Feed became stale during calculation",
+
+        "Invalid candle data",
+
+        "Previous session pivot data missing",
+
+        "Signal unavailable",
+
+        "Indicators not ready",
+
+        "Database save failed. Engine stopped to protect wallet state."
+
+    }
+
+    if isinstance(exc, RuntimeError):
+
+        if message in known_errors:
+
+            return message
+
+        if re.fullmatch(
+            r"Warmup: [0-9]+/[0-9]+",
+            message
+        ):
+
+            return message
+
+        if re.fullmatch(
+            r"Contract missing: [0-9]+ (CE|PE)",
+            message
+        ):
+
+            return message
+
+    return type(exc).__name__
+
+
+# ==========================================
+# 03. MARKET HOLIDAY CALENDAR
+# ==========================================
 
 class MarketCalendar:
 
     def __init__(self):
 
         self.calendar = {
+
             2026: {
+
                 "2026-01-26",
                 "2026-03-03",
                 "2026-03-26",
@@ -64,7 +128,9 @@ class MarketCalendar:
                 "2026-11-10",
                 "2026-11-24",
                 "2026-12-25"
+
             }
+
         }
 
         path = C.BASE_DIR / "market_holidays.json"
@@ -90,8 +156,11 @@ class MarketCalendar:
                     ts = pd.Timestamp(day)
 
                     if (
+
                         ts.year != year
+
                         or ts.strftime("%Y-%m-%d") != day
+
                     ):
 
                         raise ValueError(
@@ -99,6 +168,7 @@ class MarketCalendar:
                         )
 
                 self.calendar[year] = set(dates)
+
 
     def is_trading_day(self, value):
 
@@ -111,15 +181,22 @@ class MarketCalendar:
             )
 
         return (
+
             day.dayofweek < 5
-            and str(day.date())
-            not in self.calendar[day.year]
+
+            and str(day.date()) not in self.calendar[day.year]
+
         )
+
 
     def previous_session(self, value):
 
-        previous = pd.Timestamp(value) - pd.Timedelta(
-            days=1
+        previous = (
+
+            pd.Timestamp(value)
+
+            - pd.Timedelta(days=1)
+
         )
 
         while not self.is_trading_day(previous):
@@ -128,28 +205,33 @@ class MarketCalendar:
 
         return previous.date()
 
+
     def get_status(self):
 
         now = now_ist()
 
         if now.year not in self.calendar:
+
             return "UPDATE MARKET HOLIDAYS"
 
         if not self.is_trading_day(now):
+
             return "MARKET CLOSED"
 
         if now.time() < clock(9, 15):
+
             return "WAITING FOR MARKET OPEN"
 
         if now.time() >= clock(15, 30):
+
             return "MARKET CLOSED"
 
         return "MARKET OPEN"
 
 
-# =========================================
-# 03. PAPER TRADING ENGINE
-# =========================================
+# ==========================================
+# 04. PAPER TRADING ENGINE
+# ==========================================
 
 class PaperEngine:
 
@@ -162,12 +244,15 @@ class PaperEngine:
             )
 
         self.storage = Storage()
+
         self.calendar = MarketCalendar()
 
         self.api = None
+
         self.paper = None
 
         self.running = False
+
         self.scheduler_running = False
 
         self.status = "Engine Ready"
@@ -175,22 +260,39 @@ class PaperEngine:
         self.live_premium = None
 
         self.last_update = str(now_ist())
+
         self.last_heartbeat = str(now_ist())
 
         self.last_session = None
+
         self.halted_session = None
 
         self.session_attempts = 0
 
+
+        # Entry execution diagnostics
+
+        self.last_entry_attempt = None
+
+        self.last_entry_failure = None
+
+        self.failed_entry_attempts = 0
+
+        self.skipped_entry_attempts = 0
+
+
         self.lock = threading.RLock()
+
         self.stop_event = threading.Event()
 
-        logger.warning("Paper Engine Initialized")
+        logger.warning(
+            "Paper Engine Initialized"
+        )
 
 
-    # =====================================
-    # 04. ENGINE HEARTBEAT
-    # =====================================
+    # ======================================
+    # 05. ENGINE HEARTBEAT
+    # ======================================
 
     def heartbeat(self):
 
@@ -199,9 +301,9 @@ class PaperEngine:
             self.last_heartbeat = str(now_ist())
 
 
-    # =====================================
-    # 05. UPDATE DASHBOARD STATUS
-    # =====================================
+    # ======================================
+    # 06. UPDATE DASHBOARD STATUS
+    # ======================================
 
     def publish(self, status, premium=None):
 
@@ -210,22 +312,27 @@ class PaperEngine:
             previous_status = self.status
 
             self.status = str(status)
+
             self.live_premium = premium
 
             self.last_update = str(now_ist())
+
             self.last_heartbeat = self.last_update
 
         if previous_status != self.status:
 
             logger.warning(
+
                 "ENGINE STATUS: %s",
+
                 self.status
+
             )
 
 
-    # =====================================
-    # 06. ATOMIC WALLET UPDATE
-    # =====================================
+    # ======================================
+    # 07. ATOMIC WALLET UPDATE
+    # ======================================
 
     def commit(self, candidate):
 
@@ -235,11 +342,16 @@ class PaperEngine:
 
         except Exception as exc:
 
-            logger.exception("DATABASE SAVE FAILED")
+            logger.exception(
+                "DATABASE SAVE FAILED"
+            )
 
             raise EngineHalt(
+
                 "Database save failed. "
+
                 "Engine stopped to protect wallet state."
+
             ) from exc
 
         with self.lock:
@@ -254,9 +366,144 @@ class PaperEngine:
             return copy.deepcopy(self.paper)
 
 
-    # =====================================
-    # 07. VIRTUAL OPTION BUY
-    # =====================================
+    # ======================================
+    # 08. START ENTRY DIAGNOSTICS
+    # ======================================
+
+    def begin_entry(self, signal, bar_end):
+
+        side = (
+
+            "CE"
+
+            if signal["BUY_CE"]
+
+            else "PE"
+
+        )
+
+        spot = float(signal["close"])
+
+        attempt = {
+
+            "date": str(bar_end.date()),
+
+            "candle_end": str(bar_end),
+
+            "attempt_time": str(now_ist()),
+
+            "side": side,
+
+            "strike": get_atm_strike(spot),
+
+            "spot_price": spot,
+
+            "symbol": None,
+
+            "stage": "ENTRY_CHECKS",
+
+            "status": "PENDING",
+
+            "reason": None,
+
+            "premium": None,
+
+            "finished_at": None
+
+        }
+
+        with self.lock:
+
+            self.last_entry_attempt = attempt
+
+        logger.warning(
+
+            "ENTRY ATTEMPT | %s | Strike: %s | Spot: %.2f",
+
+            side,
+
+            attempt["strike"],
+
+            spot
+
+        )
+
+
+    # ======================================
+    # 09. UPDATE ENTRY STAGE
+    # ======================================
+
+    def entry_stage(self, stage, **fields):
+
+        with self.lock:
+
+            if self.last_entry_attempt is not None:
+
+                self.last_entry_attempt.update(fields)
+
+                self.last_entry_attempt["stage"] = stage
+
+
+    # ======================================
+    # 10. FINISH ENTRY DIAGNOSTICS
+    # ======================================
+
+    def finish_entry(self, status, reason):
+
+        with self.lock:
+
+            attempt = self.last_entry_attempt
+
+            if attempt is None:
+
+                return
+
+            attempt["status"] = status
+
+            attempt["reason"] = reason
+
+            attempt["finished_at"] = str(now_ist())
+
+            if status in (
+
+                "FAILED",
+
+                "SKIPPED",
+
+                "HALTED"
+
+            ):
+
+                self.last_entry_failure = copy.deepcopy(
+                    attempt
+                )
+
+            if status in ("FAILED", "HALTED"):
+
+                self.failed_entry_attempts += 1
+
+            elif status == "SKIPPED":
+
+                self.skipped_entry_attempts += 1
+
+            stage = attempt["stage"]
+
+        logger.warning(
+
+            "ENTRY RESULT | %s | Stage: %s | %s",
+
+            status,
+
+            stage,
+
+            reason
+
+        )
+
+
+    # ======================================
+    # 11. VIRTUAL OPTION BUY
+    # ======================================
 
     def paper_buy(self, signal, bar_end):
 
@@ -271,13 +518,17 @@ class PaperEngine:
             return "Trading stopped for today", None
 
         if (
+
             paper["trades_today"]
+
             >= C.MAX_TRADES_PER_DAY
+
         ):
 
             return "Maximum trades completed", None
 
-        # Original entry signal
+
+        # Original strategy signal
 
         if signal["BUY_CE"]:
 
@@ -293,17 +544,80 @@ class PaperEngine:
 
         spot_price = float(signal["close"])
 
+
+        # ==================================
+        # SELECT OPTION CONTRACT
+        # ==================================
+
+        self.entry_stage(
+            "CONTRACT_SELECTION"
+        )
+
         contract = self.api.select_contract(
+
             side,
+
             spot_price
+
         )
 
         token = str(contract["token"])
 
-        premium = self.api.get_live_premium(
-            token,
-            not_before=bar_end
+
+        # ==================================
+        # REQUEST FRESH OPTION PREMIUM
+        # ==================================
+
+        self.entry_stage(
+
+            "OPTION_PREMIUM",
+
+            symbol=str(contract["symbol"])
+
         )
+
+        logger.warning(
+
+            "WAITING FOR OPTION PREMIUM | %s",
+
+            contract["symbol"]
+
+        )
+
+        premium = self.api.get_live_premium(
+
+            token,
+
+            not_before=bar_end
+
+        )
+
+        self.entry_stage(
+            "VALIDATE_PREMIUM"
+        )
+
+        if np.isfinite(premium) and premium > 0:
+
+            self.entry_stage(
+
+                "VALIDATE_PREMIUM",
+
+                premium=float(premium)
+
+            )
+
+            logger.warning(
+
+                "OPTION PREMIUM RECEIVED | %.2f",
+
+                premium
+
+            )
+
+
+        # ==================================
+        # SIGNAL TIMING VALIDATION
+        # ==================================
 
         now = now_ist()
 
@@ -315,13 +629,23 @@ class PaperEngine:
 
             return "Invalid option premium", None
 
-        # Capital and slippage
+
+        # ==================================
+        # CAPITAL AND TRANSACTION COST
+        # ==================================
+
+        self.entry_stage(
+            "CAPITAL_CHECK"
+        )
 
         entry_price = premium + C.SLIPPAGE_POINTS
 
         entry_fee = estimated_fee(
+
             entry_price,
+
             C.QUANTITY
+
         )
 
         investment = entry_price * C.QUANTITY
@@ -334,7 +658,10 @@ class PaperEngine:
 
         paper["cash"] -= required_capital
 
-        # Save paper position
+
+        # ==================================
+        # SAVE PAPER POSITION
+        # ==================================
 
         paper["position"] = {
 
@@ -370,19 +697,34 @@ class PaperEngine:
 
         paper["exit_request"] = None
 
+        self.entry_stage(
+            "SAVE_WALLET"
+        )
+
         self.commit(paper)
 
+        self.entry_stage(
+            "COMPLETED"
+        )
+
         logger.warning(
+
             "PAPER BUY %s | Strike: %s | Premium: %.2f",
+
             side,
+
             paper["position"]["strike"],
+
             entry_price
+
         )
 
         return (
 
             f"PAPER BUY {side} | "
+
             f"Strike: {paper['position']['strike']} | "
+
             f"Premium: {entry_price:.2f}",
 
             premium
@@ -390,9 +732,9 @@ class PaperEngine:
         )
 
 
-    # =====================================
-    # 08. VIRTUAL OPTION SELL
-    # =====================================
+    # ======================================
+    # 12. VIRTUAL OPTION SELL
+    # ======================================
 
     def paper_sell(self, premium, reason):
 
@@ -406,44 +748,59 @@ class PaperEngine:
 
         if not np.isfinite(premium) or premium <= 0:
 
-            raise ValueError("Invalid exit premium")
+            raise ValueError(
+                "Invalid exit premium"
+            )
 
         quantity = position["quantity"]
 
         exit_price = max(
+
             0.0,
+
             premium - C.SLIPPAGE_POINTS
+
         )
 
         exit_fee = estimated_fee(
+
             exit_price,
+
             quantity
+
         )
 
         gross_pnl = (
+
             exit_price - position["entry_price"]
+
         ) * quantity
 
         charges = (
-            position["entry_fee"] + exit_fee
+
+            position["entry_fee"]
+
+            + exit_fee
+
         )
 
         net_pnl = gross_pnl - charges
 
-        # Restore virtual capital
-
         paper["cash"] += (
+
             exit_price * quantity - exit_fee
+
         )
 
         paper["daily_gross"] += gross_pnl
 
         paper["peak_daily_profit"] = max(
-            paper["peak_daily_profit"],
-            paper["daily_gross"]
-        )
 
-        # Save closed trade
+            paper["peak_daily_profit"],
+
+            paper["daily_gross"]
+
+        )
 
         trade = {
 
@@ -472,7 +829,9 @@ class PaperEngine:
         paper["exit_request"] = None
 
         locked = get_locked_profit(
+
             paper["peak_daily_profit"]
+
         )
 
         if (
@@ -494,20 +853,27 @@ class PaperEngine:
         self.commit(paper)
 
         logger.warning(
+
             "PAPER SELL | %s | P&L: %.2f",
+
             reason,
+
             net_pnl
+
         )
 
         return (
+
             f"PAPER SELL | {reason} | "
+
             f"P&L: ₹{net_pnl:,.2f}"
+
         )
 
 
-    # =====================================
-    # 09. ORIGINAL PROFIT TRAILING
-    # =====================================
+    # ======================================
+    # 13. PROFIT TRAILING
+    # ======================================
 
     def update_profit_trailing(self, premium):
 
@@ -524,25 +890,41 @@ class PaperEngine:
             return
 
         market_exit_price = max(
+
             0.0,
+
             premium - C.SLIPPAGE_POINTS
+
         )
 
         running_pnl = (
-            market_exit_price - position["entry_price"]
+
+            market_exit_price
+
+            - position["entry_price"]
+
         ) * position["quantity"]
 
         total_daily_pnl = (
-            paper["daily_gross"] + running_pnl
+
+            paper["daily_gross"]
+
+            + running_pnl
+
         )
 
         paper["peak_daily_profit"] = max(
+
             paper["peak_daily_profit"],
+
             total_daily_pnl
+
         )
 
         locked_profit = get_locked_profit(
+
             paper["peak_daily_profit"]
+
         )
 
         if (
@@ -558,28 +940,38 @@ class PaperEngine:
         self.commit(paper)
 
 
-    # =====================================
-    # 10. START DAILY SESSION
-    # =====================================
+    # ======================================
+    # 14. START TRADING SESSION
+    # ======================================
 
     def start_session(self):
 
         session_date = str(now_ist().date())
 
-        self.publish("Acquiring database engine lock")
+        self.publish(
+            "Acquiring database engine lock"
+        )
 
         logger.warning(
+
             "STARTING SESSION: %s | Attempt: %s",
+
             session_date,
+
             self.session_attempts
+
         )
 
         with self.storage.engine_lock():
 
-            logger.warning("DATABASE ENGINE LOCK ACQUIRED")
+            logger.warning(
+                "DATABASE ENGINE LOCK ACQUIRED"
+            )
 
             wallet = self.storage.initialize_wallet(
+
                 session_date
+
             )
 
             with self.lock:
@@ -588,47 +980,53 @@ class PaperEngine:
 
             self.api = AngelAPI(self.storage)
 
-            self.publish("Connecting Angel One")
+            self.publish(
+                "Connecting Angel One"
+            )
 
             try:
 
-                # Angel One login
-
                 self.api.login()
 
-                self.publish("Angel One Login Successful")
-
-                # Previous session pivots
-
-                previous = self.calendar.previous_session(
-                    now_ist()
+                self.publish(
+                    "Angel One Login Successful"
                 )
 
-                self.api.load_previous_pivots(previous)
+                previous = self.calendar.previous_session(
 
-                self.publish("Previous Session Pivot Ready")
+                    now_ist()
 
-                # Option contracts
+                )
+
+                self.api.load_previous_pivots(
+
+                    previous
+
+                )
+
+                self.publish(
+                    "Previous Session Pivot Ready"
+                )
 
                 self.api.load_option_contracts()
 
-                self.publish("Option Contracts Ready")
-
-                # Candle recovery
+                self.publish(
+                    "Option Contracts Ready"
+                )
 
                 self.api.load_saved_candles()
 
-                self.publish("Saved Candle Recovery Completed")
+                self.publish(
+                    "Saved Candle Recovery Completed"
+                )
 
-                # WebSocket startup
-
-                self.publish("Starting WebSocket")
+                self.publish(
+                    "Starting WebSocket"
+                )
 
                 self.api.start_websocket()
 
                 self.heartbeat()
-
-                # Continuous trading
 
                 self.run_trading_loop()
 
@@ -663,16 +1061,21 @@ class PaperEngine:
                             )
 
                             raise EngineHalt(
+
                                 "WebSocket cleanup failed. "
+
                                 "Automatic session retry disabled."
+
                             ) from exc
 
-                logger.warning("SESSION CLEANUP COMPLETED")
+                logger.warning(
+                    "SESSION CLEANUP COMPLETED"
+                )
 
 
-    # =====================================
-    # 11. CONTINUOUS PAPER TRADING
-    # =====================================
+    # ======================================
+    # 15. MAIN TRADING LOOP
+    # ======================================
 
     def run_trading_loop(self):
 
@@ -684,9 +1087,13 @@ class PaperEngine:
 
         last_checked_minute = None
 
-        self.publish("Paper Trading Engine Running")
+        self.publish(
+            "Paper Trading Engine Running"
+        )
 
-        logger.warning("TRADING LOOP STARTED")
+        logger.warning(
+            "TRADING LOOP STARTED"
+        )
 
         while not self.stop_event.is_set():
 
@@ -698,32 +1105,38 @@ class PaperEngine:
 
             minute = now.floor("min")
 
-            # Session date changed
+
+            # ==================================
+            # SESSION VALIDATION
+            # ==================================
 
             if now.date() != run_date:
 
-                self.publish("Trading session changed")
+                self.publish(
+                    "Trading session changed"
+                )
 
                 break
-
-            # Market closed
 
             if current_time >= clock(15, 30):
 
                 if self.paper["position"] is not None:
 
                     self.publish(
+
                         "WARNING: Market closed with "
+
                         "unresolved paper position"
+
                     )
 
                 else:
 
-                    self.publish("Market Closed")
+                    self.publish(
+                        "Market Closed"
+                    )
 
                 break
-
-            # Daily trading completed
 
             if (
 
@@ -739,33 +1152,42 @@ class PaperEngine:
 
                 break
 
-            # WebSocket automatic recovery
+
+            # ==================================
+            # AUTOMATIC WEBSOCKET RECOVERY
+            # ==================================
 
             self.api.service_connection()
 
             self.heartbeat()
 
-            # Wait for entry time
+
+            # ==================================
+            # WAIT FOR ENTRY WINDOW
+            # ==================================
 
             if current_time < C.ENTRY_START:
 
                 self.publish(
+
                     f"Waiting for entry time: {C.ENTRY_START}"
+
                 )
 
                 self.stop_event.wait(2)
 
                 continue
 
-            # Candle completion delay
+
+            # ==================================
+            # WAIT FOR CANDLE COMPLETION
+            # ==================================
 
             if now.second < 12:
 
                 self.stop_event.wait(2)
 
                 continue
-
-            # Process once per minute
 
             if minute == last_checked_minute:
 
@@ -781,9 +1203,12 @@ class PaperEngine:
 
             status = "Monitoring Market"
 
-            # Entry eligibility
-
             paper = self.snapshot()
+
+
+            # ==================================
+            # ENTRY ELIGIBILITY
+            # ==================================
 
             can_enter = (
 
@@ -791,16 +1216,16 @@ class PaperEngine:
 
                 and not paper["stop_for_day"]
 
-                and paper["trades_today"]
-                < C.MAX_TRADES_PER_DAY
+                and paper["trades_today"] < C.MAX_TRADES_PER_DAY
 
-                and C.ENTRY_START
-                <= minute.time()
-                <= C.LAST_ENTRY
+                and C.ENTRY_START <= minute.time() <= C.LAST_ENTRY
 
             )
 
-            # Original 5-minute signal
+
+            # ==================================
+            # CHECK FIVE-MINUTE SIGNAL
+            # ==================================
 
             if (
 
@@ -826,23 +1251,32 @@ class PaperEngine:
 
                 try:
 
-                    signal = self.api.get_signal(minute)
+                    signal = self.api.get_signal(
+
+                        minute
+
+                    )
 
                     status = "5-minute Signal Checked"
 
                 except Exception as exc:
 
+                    detail = diagnostic_error(exc)
+
                     logger.warning(
+
                         "Signal unavailable: %s",
-                        type(exc).__name__
+
+                        detail
+
                     )
 
-                    status = (
-                        f"Signal unavailable: "
-                        f"{type(exc).__name__}"
-                    )
+                    status = f"Signal unavailable: {detail}"
 
-            # Manage open position
+
+            # ==================================
+            # MANAGE OPEN POSITION
+            # ==================================
 
             paper = self.snapshot()
 
@@ -895,27 +1329,34 @@ class PaperEngine:
                 try:
 
                     premium = self.api.get_live_premium(
+
                         position["token"]
+
                     )
 
                     if reason:
 
                         status = self.paper_sell(
+
                             premium,
+
                             reason
+
                         )
 
                         premium = None
 
                     else:
 
-                        self.update_profit_trailing(premium)
+                        self.update_profit_trailing(
+
+                            premium
+
+                        )
 
                         if self.paper["pending_trail_exit"]:
 
-                            status = (
-                                "Profit Trailing Exit Scheduled"
-                            )
+                            status = "Profit Trailing Exit Scheduled"
 
                 except EngineHalt:
 
@@ -923,19 +1364,29 @@ class PaperEngine:
 
                 except Exception as exc:
 
+                    detail = diagnostic_error(exc)
+
                     logger.warning(
+
                         "Live quote/exit unavailable: %s",
-                        type(exc).__name__
+
+                        detail
+
                     )
 
                     status = (
-                        f"Live quote/exit unavailable: "
-                        f"{type(exc).__name__}"
+
+                        f"Live quote/exit unavailable: {detail}"
+
                     )
 
                     premium = None
 
-            # New paper buy
+
+            # ==================================
+            # NEW PAPER BUY
+            # WITH ENTRY DIAGNOSTICS
+            # ==================================
 
             elif (
 
@@ -943,35 +1394,106 @@ class PaperEngine:
 
                 and signal is not None
 
-                and now_ist()
-                < minute + pd.Timedelta(minutes=1)
+                and now_ist() < minute + pd.Timedelta(minutes=1)
 
             ):
+
+                has_entry_signal = (
+
+                    bool(signal["BUY_CE"])
+
+                    or bool(signal["BUY_PE"])
+
+                )
+
+                if has_entry_signal:
+
+                    self.begin_entry(
+
+                        signal,
+
+                        minute
+
+                    )
 
                 try:
 
                     status, premium = self.paper_buy(
+
                         signal,
+
                         minute
+
                     )
 
-                except EngineHalt:
+                    if has_entry_signal:
+
+                        result = (
+
+                            "EXECUTED"
+
+                            if status.startswith("PAPER BUY ")
+
+                            else "SKIPPED"
+
+                        )
+
+                        self.finish_entry(
+
+                            result,
+
+                            status
+
+                        )
+
+                except EngineHalt as exc:
+
+                    if has_entry_signal:
+
+                        self.finish_entry(
+
+                            "HALTED",
+
+                            diagnostic_error(exc)
+
+                        )
 
                     raise
 
                 except Exception as exc:
 
+                    detail = diagnostic_error(exc)
+
                     logger.warning(
+
                         "Paper entry skipped: %s",
-                        type(exc).__name__
+
+                        detail
+
                     )
 
                     status = (
-                        f"Paper entry skipped: "
-                        f"{type(exc).__name__}"
+
+                        f"Paper entry skipped: {detail}"
+
                     )
 
-            # Daily trade limit
+                    premium = None
+
+                    if has_entry_signal:
+
+                        self.finish_entry(
+
+                            "FAILED",
+
+                            detail
+
+                        )
+
+
+            # ==================================
+            # DAILY TRADE LIMIT
+            # ==================================
 
             elif paper["stop_for_day"]:
 
@@ -980,6 +1502,7 @@ class PaperEngine:
             elif (
 
                 paper["trades_today"]
+
                 >= C.MAX_TRADES_PER_DAY
 
             ):
@@ -990,7 +1513,10 @@ class PaperEngine:
 
                 status = "New Entries Closed"
 
-            # Persist verified candles
+
+            # ==================================
+            # SAVE VERIFIED CANDLES
+            # ==================================
 
             try:
 
@@ -998,22 +1524,32 @@ class PaperEngine:
 
             except Exception:
 
-                logger.exception("CANDLE ARCHIVE WARNING")
+                logger.exception(
+                    "CANDLE ARCHIVE WARNING"
+                )
 
                 status += " | Candle Archive Warning"
 
-            self.publish(status, premium)
+            self.publish(
+
+                status,
+
+                premium
+
+            )
 
             self.stop_event.wait(2)
 
         if self.stop_event.is_set():
 
-            self.publish("Paper Trading Engine Stopped")
+            self.publish(
+                "Paper Trading Engine Stopped"
+            )
 
 
-    # =====================================
-    # 12. AUTOMATIC DAILY SCHEDULER
-    # =====================================
+    # ======================================
+    # 16. AUTOMATIC DAILY SCHEDULER
+    # ======================================
 
     def run_forever(self):
 
@@ -1029,7 +1565,9 @@ class PaperEngine:
 
             self.scheduler_running = True
 
-        logger.warning("AUTOMATIC DAILY SCHEDULER STARTED")
+        logger.warning(
+            "AUTOMATIC DAILY SCHEDULER STARTED"
+        )
 
         attempt_date = None
 
@@ -1043,7 +1581,10 @@ class PaperEngine:
 
                 session_date = str(now.date())
 
-                # Reset session attempt counter daily
+
+                # ==============================
+                # RESET DAILY DIAGNOSTICS
+                # ==============================
 
                 if attempt_date != session_date:
 
@@ -1051,12 +1592,28 @@ class PaperEngine:
 
                     self.session_attempts = 0
 
+                    with self.lock:
+
+                        self.last_entry_attempt = None
+
+                        self.last_entry_failure = None
+
+                        self.failed_entry_attempts = 0
+
+                        self.skipped_entry_attempts = 0
+
                     logger.warning(
+
                         "NEW SCHEDULER DATE: %s",
+
                         session_date
+
                     )
 
-                # Safety halt
+
+                # ==============================
+                # SAFETY HALT
+                # ==============================
 
                 if self.halted_session == session_date:
 
@@ -1068,12 +1625,17 @@ class PaperEngine:
 
                     continue
 
-                # Check holiday calendar
+
+                # ==============================
+                # CHECK TRADING DAY
+                # ==============================
 
                 try:
 
-                    trading_day = (
-                        self.calendar.is_trading_day(now)
+                    trading_day = self.calendar.is_trading_day(
+
+                        now
+
                     )
 
                 except RuntimeError as exc:
@@ -1083,8 +1645,6 @@ class PaperEngine:
                     self.stop_event.wait(60)
 
                     continue
-
-                # Weekend and holiday handling
 
                 if not trading_day:
 
@@ -1096,7 +1656,10 @@ class PaperEngine:
 
                     continue
 
-                # Daily startup time
+
+                # ==============================
+                # DAILY STARTUP TIMING
+                # ==============================
 
                 if now.time() < clock(9, 0):
 
@@ -1108,21 +1671,21 @@ class PaperEngine:
 
                     continue
 
-                # After market hours
-
                 if now.time() >= clock(15, 30):
 
-                    self.publish("Market Closed")
+                    self.publish(
+                        "Market Closed"
+                    )
 
                     self.stop_event.wait(30)
 
                     continue
 
-                # Successfully completed session
-
                 if self.last_session == session_date:
 
-                    self.publish("Daily Trading Completed")
+                    self.publish(
+                        "Daily Trading Completed"
+                    )
 
                     self.stop_event.wait(
                         SCHEDULER_CHECK_INTERVAL
@@ -1130,7 +1693,10 @@ class PaperEngine:
 
                     continue
 
-                # Check persisted wallet
+
+                # ==============================
+                # RECOVER EXISTING WALLET
+                # ==============================
 
                 try:
 
@@ -1158,28 +1724,36 @@ class PaperEngine:
 
                 except Exception:
 
-                    logger.exception("WALLET LOAD FAILED")
+                    logger.exception(
+                        "WALLET LOAD FAILED"
+                    )
 
-                    self.publish("Database unavailable")
+                    self.publish(
+                        "Database unavailable"
+                    )
 
                     self.stop_event.wait(30)
 
                     continue
 
-                # Never discard an old unresolved position
+
+                # ==============================
+                # PROTECT UNRESOLVED POSITION
+                # ==============================
 
                 if unresolved_previous:
 
                     self.publish(
+
                         "Previous Session Position Unresolved - "
+
                         "Manual Review Required"
+
                     )
 
                     self.stop_event.wait(60)
 
                     continue
-
-                # Square-off completed
 
                 if (
 
@@ -1191,41 +1765,44 @@ class PaperEngine:
 
                     self.last_session = session_date
 
-                    self.publish("Daily Trading Completed")
+                    self.publish(
+                        "Daily Trading Completed"
+                    )
 
                     self.stop_event.wait(30)
 
                     continue
 
-                # Start or recover current session
+
+                # ==============================
+                # START SESSION
+                # ==============================
 
                 self.session_attempts += 1
 
                 self.publish(
-                    f"Starting Session - "
-                    f"Attempt {self.session_attempts}"
+
+                    f"Starting Session - Attempt {self.session_attempts}"
+
                 )
 
                 try:
 
                     self.start_session()
 
-                    # Mark session completed only after
-                    # the trading loop returns normally.
-
                     if not self.stop_event.is_set():
 
                         self.last_session = session_date
 
                     logger.warning(
+
                         "SESSION FINISHED: %s",
+
                         session_date
+
                     )
 
                 except EngineHalt as exc:
-
-                    # Database or cleanup safety failure:
-                    # do not retry blindly.
 
                     self.halted_session = session_date
 
@@ -1239,24 +1816,26 @@ class PaperEngine:
 
                 except Exception as exc:
 
-                    # Temporary failure:
-                    # allow retry during the same day.
-
                     logger.exception(
+
                         "SESSION FAILED - RETRY IN %s SECONDS",
+
                         SESSION_RETRY_DELAY
+
                     )
 
                     self.publish(
 
-                        f"Session failed: "
-                        f"{type(exc).__name__} | "
+                        f"Session failed: {type(exc).__name__} | "
+
                         f"Retry in {SESSION_RETRY_DELAY}s"
 
                     )
 
                     self.stop_event.wait(
+
                         SESSION_RETRY_DELAY
+
                     )
 
                 finally:
@@ -1266,7 +1845,9 @@ class PaperEngine:
                         self.running = False
 
                 self.stop_event.wait(
+
                     SCHEDULER_CHECK_INTERVAL
+
                 )
 
         finally:
@@ -1277,25 +1858,31 @@ class PaperEngine:
 
                 self.scheduler_running = False
 
-            self.publish("Engine Scheduler Stopped")
+            self.publish(
+                "Engine Scheduler Stopped"
+            )
 
-            logger.warning("DAILY SCHEDULER EXITED")
+            logger.warning(
+                "DAILY SCHEDULER EXITED"
+            )
 
 
-    # =====================================
-    # 13. STOP ENGINE
-    # =====================================
+    # ======================================
+    # 17. STOP ENGINE
+    # ======================================
 
     def stop(self):
 
-        logger.warning("ENGINE STOP REQUESTED")
+        logger.warning(
+            "ENGINE STOP REQUESTED"
+        )
 
         self.stop_event.set()
 
 
-    # =====================================
-    # 14. DASHBOARD DATA
-    # =====================================
+    # ======================================
+    # 18. DASHBOARD DATA
+    # ======================================
 
     def get_dashboard(self):
 
@@ -1316,6 +1903,38 @@ class PaperEngine:
             scheduler_running = self.scheduler_running
 
             attempts = self.session_attempts
+
+
+            # Entry execution monitor data
+
+            entry_execution = {
+
+                "last_attempt": copy.deepcopy(
+
+                    self.last_entry_attempt
+
+                ),
+
+                "last_failure": copy.deepcopy(
+
+                    self.last_entry_failure
+
+                ),
+
+                "failed_attempts":
+
+                    self.failed_entry_attempts,
+
+                "skipped_attempts":
+
+                    self.skipped_entry_attempts
+
+            }
+
+
+        # ==================================
+        # LOAD WALLET
+        # ==================================
 
         if paper is None:
 
@@ -1347,9 +1966,16 @@ class PaperEngine:
 
         today = str(now_ist().date())
 
+
+        # ==================================
+        # TOTAL AND DAILY PROFIT
+        # ==================================
+
         daily_trades = [
 
-            row for row in trades
+            row
+
+            for row in trades
 
             if row["date"] == today
 
@@ -1399,7 +2025,10 @@ class PaperEngine:
 
         )
 
-        # Running net P&L
+
+        # ==================================
+        # LIVE RUNNING P&L
+        # ==================================
 
         running_pnl = None
 
@@ -1461,7 +2090,9 @@ class PaperEngine:
 
             running_pnl -= (
 
-                position["entry_fee"] + exit_fee
+                position["entry_fee"]
+
+                + exit_fee
 
             )
 
@@ -1479,7 +2110,10 @@ class PaperEngine:
 
             premium = None
 
-        # WebSocket status
+
+        # ==================================
+        # WEBSOCKET AND SIGNAL STATUS
+        # ==================================
 
         api_status = {
 
@@ -1489,7 +2123,9 @@ class PaperEngine:
 
             "completed_candles": 0,
 
-            "required_candles": C.MIN_WARMUP_CANDLES,
+            "required_candles":
+
+                C.MIN_WARMUP_CANDLES,
 
             "connection_attempts": 0,
 
@@ -1502,30 +2138,75 @@ class PaperEngine:
             try:
 
                 api_status.update(
+
                     self.api.get_status()
+
                 )
 
             except Exception:
 
                 logger.exception(
+
                     "API STATUS UNAVAILABLE"
+
                 )
 
-        # Heartbeat age
+
+        # ==================================
+        # KEEP LAST ENTRY FAILURE VISIBLE
+        # ==================================
+
+        attempt = entry_execution["last_attempt"]
+
+        if (
+
+            status == "Monitoring Market"
+
+            and attempt is not None
+
+            and attempt["date"] == today
+
+            and attempt["status"] in (
+
+                "FAILED",
+
+                "SKIPPED",
+
+                "HALTED"
+
+            )
+
+        ):
+
+            status += (
+
+                f" | Last entry {attempt['status']}: "
+
+                f"{attempt['reason']} | "
+
+                f"Stage: {attempt['stage']}"
+
+            )
 
         heartbeat_age = (
 
-            now_ist() - pd.Timestamp(heartbeat)
+            now_ist()
+
+            - pd.Timestamp(heartbeat)
 
         ).total_seconds()
 
-        # Final dashboard response
+
+        # ==================================
+        # FINAL DASHBOARD RESPONSE
+        # ==================================
 
         return {
 
             "mode": C.MODE,
 
             "market_status":
+
                 self.calendar.get_status(),
 
             "engine_running": running,
@@ -1539,6 +2220,7 @@ class PaperEngine:
             "last_heartbeat": heartbeat,
 
             "heartbeat_age_seconds":
+
                 round(heartbeat_age, 2),
 
             "session_attempts": attempts,
@@ -1546,15 +2228,19 @@ class PaperEngine:
             "current_time": str(now_ist()),
 
             "initial_capital":
+
                 paper["initial_capital"],
 
             "available_cash":
+
                 round(paper["cash"], 2),
 
             "total_pnl":
+
                 round(total_pnl, 2),
 
             "daily_pnl":
+
                 round(daily_pnl, 2),
 
             "running_pnl":
@@ -1579,7 +2265,9 @@ class PaperEngine:
 
             "losing_trades": int(losses),
 
-            "win_rate": round(win_rate, 2),
+            "win_rate":
+
+                round(win_rate, 2),
 
             "trades_today":
 
@@ -1590,19 +2278,25 @@ class PaperEngine:
                 else 0,
 
             "max_trades":
+
                 C.MAX_TRADES_PER_DAY,
 
             "peak_daily_profit":
 
                 round(
+
                     paper["peak_daily_profit"],
+
                     2
+
                 ),
 
             "locked_profit":
 
                 get_locked_profit(
+
                     paper["peak_daily_profit"]
+
                 ),
 
             "position": position,
@@ -1611,14 +2305,18 @@ class PaperEngine:
 
             "closed_trades": trades[-20:],
 
-            **api_status
+            **api_status,
+
+            "entry_execution":
+
+                entry_execution
 
         }
 
 
-# =========================================
-# 15. LOCAL VS CODE EXECUTION
-# =========================================
+# ==========================================
+# 19. LOCAL VS CODE EXECUTION
+# ==========================================
 
 if __name__ == "__main__":
 
@@ -1626,11 +2324,7 @@ if __name__ == "__main__":
 
         level=logging.INFO,
 
-        format=(
-            "%(asctime)s | "
-            "%(levelname)s | "
-            "%(message)s"
-        )
+        format="%(asctime)s | %(levelname)s | %(message)s"
 
     )
 
