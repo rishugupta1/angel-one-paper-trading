@@ -102,13 +102,13 @@ MAX_TRADES_PER_DAY = 2
 # 07. PROFIT LOCK AND TRAILING
 # =========================================
 
-PROFIT_ACTIVATION = 1000
+PROFIT_ACTIVATION = 600
 
-PROFIT_LOCK = 500
+PROFIT_LOCK = 400
 
-PROFIT_STEP = 250
+PROFIT_STEP = 200
 
-LOCK_STEP = 200
+LOCK_STEP = 150
 
 # Fixed SL/TP is not implemented
 # in the current paper trading engine.
