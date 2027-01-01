@@ -4418,3 +4418,792 @@ class AngelOnlyAPI(AngelAPI):
 # =========================================
 
 AngelAPI = AngelOnlyAPI
+# =========================================
+# 41. HYBRID HISTORICAL API + WEBSOCKET
+# =========================================
+
+WS_BAR_EDGE_SECONDS = 5.0
+
+HISTORY_RATE_LIMIT_COOLDOWN = 60.0
+
+
+class HybridAngelAPI(AngelOnlyAPI):
+
+    def __init__(self, storage):
+
+        super().__init__(storage)
+
+        self.ws_current_bar = None
+
+        self.ws_closed_bars = {}
+
+        self.history_sources = {}
+
+        self.latest_candle_source = None
+
+        self.history_rate_limit_until = float("-inf")
+
+        self.history_recovery_attempts = 0
+
+        self.history_rest_attempts = 0
+
+
+    # =====================================
+    # CLEAR DISCONNECTED FEED
+    # =====================================
+
+    def clear_feed(self):
+
+        with self.lock:
+
+            super().clear_feed()
+
+            self.ws_current_bar = None
+
+
+    # =====================================
+    # COLLECT LIVE NIFTY OHLC
+    # =====================================
+
+    def _record_spot_candle(self, timestamp, price):
+
+        bucket = timestamp.floor("5min")
+
+        if (
+            self.first_bar is not None
+            and bucket < self.first_bar
+        ):
+            return
+
+        current = self.ws_current_bar
+
+        if current is not None and bucket < current["start"]:
+
+            return
+
+        edge = min(
+            float(C.WS_GAP_SECONDS),
+            WS_BAR_EDGE_SECONDS
+        )
+
+        if current is not None and bucket > current["start"]:
+
+            end = current["start"] + BAR_DURATION
+
+            continuous = (
+
+                current["valid"]
+
+                and (
+                    current["first"] - current["start"]
+                ).total_seconds() <= edge
+
+                and (
+                    end - current["last"]
+                ).total_seconds() <= edge
+
+                and (
+                    timestamp - current["last"]
+                ).total_seconds() <= C.WS_GAP_SECONDS
+            )
+
+            if continuous:
+
+                self.ws_closed_bars[current["start"]] = {
+
+                    key: current[key]
+
+                    for key in C.OHLC + ["volume"]
+                }
+
+            current = None
+
+        if current is None:
+
+            self.ws_current_bar = {
+
+                "start": bucket,
+
+                "first": timestamp,
+
+                "last": timestamp,
+
+                "valid": (
+                    timestamp - bucket
+                ).total_seconds() <= edge,
+
+                "open": price,
+
+                "high": price,
+
+                "low": price,
+
+                "close": price,
+
+                "volume": 0
+            }
+
+            return
+
+        if timestamp < current["last"]:
+
+            current["valid"] = False
+
+            return
+
+        if (
+            timestamp - current["last"]
+        ).total_seconds() > C.WS_GAP_SECONDS:
+
+            current["valid"] = False
+
+        current["high"] = max(
+            current["high"],
+            price
+        )
+
+        current["low"] = min(
+            current["low"],
+            price
+        )
+
+        current["close"] = price
+
+        current["last"] = timestamp
+
+
+    # =====================================
+    # COMPLETED WEBSOCKET CANDLES
+    # =====================================
+
+    def _completed_ws_frame(self, bar_end):
+
+        with self.lock:
+
+            rows = {
+
+                stamp: dict(values)
+
+                for stamp, values
+                in self.ws_closed_bars.items()
+
+                if self.market_start
+                <= stamp
+                < self.market_end
+
+                and stamp + BAR_DURATION <= bar_end
+            }
+
+        if not rows:
+
+            frame = empty_candles()
+
+            frame.index = pd.DatetimeIndex(
+                [],
+                tz=C.IST,
+                name="datetime"
+            )
+
+            return frame
+
+        frame = pd.DataFrame.from_dict(
+
+            rows,
+
+            orient="index"
+
+        ).sort_index()
+
+        frame.index = pd.DatetimeIndex(
+
+            frame.index,
+
+            name="datetime"
+        )
+
+        return valid_candles(frame)
+
+
+    # =====================================
+    # HISTORICAL API RATE LIMIT CONTROL
+    # =====================================
+
+    def fetch_candles(
+        self,
+        exchange,
+        token,
+        interval,
+        start,
+        end,
+        refresh=False
+    ):
+
+        with self.lock:
+
+            if time.monotonic() < self.history_rate_limit_until:
+
+                raise RuntimeError(
+                    "Historical API unavailable: RATE_LIMIT"
+                )
+
+            self.history_rest_attempts += 1
+
+        try:
+
+            return super().fetch_candles(
+
+                exchange,
+
+                token,
+
+                interval,
+
+                start,
+
+                end,
+
+                refresh=refresh
+            )
+
+        except Exception as exc:
+
+            if safe_error(exc) in ("AB1021", "RATE_LIMIT"):
+
+                with self.lock:
+
+                    self.history_rate_limit_until = (
+
+                        time.monotonic()
+
+                        + HISTORY_RATE_LIMIT_COOLDOWN
+                    )
+
+                logger.warning(
+
+                    "HISTORICAL RATE LIMIT | cooldown %.0fs",
+
+                    HISTORY_RATE_LIMIT_COOLDOWN
+                )
+
+            raise
+
+
+    # =====================================
+    # LIVE WEBSOCKET DATA HANDLER
+    # =====================================
+
+    def on_data(self, wsapp, message):
+
+        try:
+
+            exchange = int(message["exchange_type"])
+
+            # OPTION PREMIUM TICK
+
+            if exchange == 2:
+
+                self.record_option_tick(message)
+
+                return
+
+            # NIFTY SPOT TICK
+
+            if (
+
+                exchange == 1
+
+                and str(message["token"])
+                == str(C.NIFTY_TOKEN)
+
+            ):
+
+                timestamp = self.exchange_time(
+
+                    message["exchange_timestamp"]
+                )
+
+                price = float(
+
+                    message["last_traded_price"]
+
+                ) / 100
+
+                if not np.isfinite(price) or price <= 0:
+
+                    return
+
+                if not self.is_fresh(
+
+                    timestamp,
+
+                    C.WS_GAP_SECONDS
+
+                ):
+
+                    return
+
+                if not (
+
+                    self.market_start
+
+                    <= timestamp
+
+                    < self.market_end
+
+                ):
+
+                    return
+
+                with self.lock:
+
+                    if self.connected and not self.closing:
+
+                        if (
+
+                            self.last_tick is None
+
+                            or timestamp >= self.last_tick
+
+                        ):
+
+                            self._record_spot_candle(
+                                timestamp,
+                                price
+                            )
+
+                            self.last_tick = timestamp
+
+                            self.last_spot_price = price
+
+                        elif (
+
+                            self.ws_current_bar is not None
+
+                            and timestamp.floor("5min")
+                            == self.ws_current_bar["start"]
+
+                        ):
+
+                            self.ws_current_bar["valid"] = False
+
+                return
+
+        except (
+
+            KeyError,
+
+            ValueError,
+
+            TypeError,
+
+            OverflowError
+
+        ):
+
+            return
+
+
+    # =====================================
+    # HYBRID HISTORICAL DATA MANAGEMENT
+    # =====================================
+
+    def update_history(self, bar_end):
+
+        bar_end = as_ist(bar_end)
+
+        if (
+
+            bar_end != bar_end.floor("5min")
+
+            or not self.market_start
+            < bar_end
+            <= self.market_end
+
+            or bar_end > now_ist().floor("5min")
+
+        ):
+
+            raise RuntimeError(
+                "Invalid completed candle time"
+            )
+
+        if C.INTERVAL != "FIVE_MINUTE":
+
+            raise RuntimeError(
+                "Historical API unavailable: INVALID_HISTORY_INTERVAL"
+            )
+
+        last_open = bar_end - BAR_DURATION
+
+        expected = pd.date_range(
+
+            self.market_start,
+
+            last_open,
+
+            freq="5min"
+        )
+
+
+        # VERIFY CANDLE DATA
+
+        def sanitize(frame):
+
+            if frame.empty:
+
+                frame = empty_candles()
+
+                frame.index = pd.DatetimeIndex(
+
+                    [],
+
+                    tz=C.IST,
+
+                    name="datetime"
+                )
+
+                return frame
+
+            frame = frame[
+
+                ~frame.index.duplicated(keep="last")
+
+            ].sort_index()
+
+            minutes = (
+
+                frame.index.hour * 60
+
+                + frame.index.minute
+            )
+
+            frame = frame.loc[
+
+                (frame.index < bar_end)
+
+                & (frame.index.weekday < 5)
+
+                & (minutes >= 555)
+
+                & (minutes < 930)
+
+                & (
+                    frame.index
+                    == frame.index.floor("5min")
+                )
+            ]
+
+            return valid_candles(frame)
+
+
+        # SAVE VERIFIED IN-MEMORY DATA
+
+        def retain(frame, sources):
+
+            with self.lock:
+
+                later = (
+
+                    self.history.loc[
+                        self.history.index >= bar_end
+                    ]
+
+                    if not self.history.empty
+
+                    else self.history
+                )
+
+                self.history = pd.concat(
+
+                    [frame, later]
+
+                ).sort_index()
+
+                self.history = self.history[
+
+                    ~self.history.index.duplicated(
+                        keep="first"
+                    )
+                ]
+
+                self.history_sources.update(sources)
+
+                self.history_status = (
+
+                    "Angel One indicator candles verified: "
+
+                    f"{len(frame)}"
+                )
+
+
+        with self.history_lock:
+
+            with self.lock:
+
+                history = sanitize(self.history.copy())
+
+                sources = dict(self.history_sources)
+
+
+            # REUSE VERIFIED WEBSOCKET CANDLES
+
+            live = sanitize(
+
+                self._completed_ws_frame(bar_end)
+            )
+
+            if not live.empty:
+
+                for stamp in live.index.difference(
+                    history.index
+                ):
+
+                    sources[stamp] = "WEBSOCKET"
+
+                history = sanitize(
+
+                    pd.concat([live, history])
+                )
+
+                retain(history, sources)
+
+
+            # INITIAL HISTORICAL INDICATOR SEED
+
+            if not self.history_seed_ready:
+
+                start = (
+
+                    self.today
+
+                    - pd.Timedelta(days=self.HISTORY_DAYS)
+
+                    + pd.Timedelta(hours=9, minutes=15)
+                )
+
+                end = (
+
+                    self.today
+
+                    - pd.Timedelta(days=1)
+
+                    + pd.Timedelta(hours=15, minutes=29)
+                )
+
+                previous = sanitize(
+
+                    self.fetch_candles(
+
+                        C.EXCHANGE,
+
+                        C.NIFTY_TOKEN,
+
+                        C.INTERVAL,
+
+                        start,
+
+                        end,
+
+                        refresh=self.history_seed_force_refresh
+                    )
+                )
+
+                for stamp in previous.index:
+
+                    sources[stamp] = "REST"
+
+                history = sanitize(
+
+                    pd.concat([history, previous])
+                )
+
+                retain(history, sources)
+
+                if len(
+
+                    history.loc[
+                        history.index < self.market_start
+                    ]
+
+                ) < self.HISTORY_MINIMUM:
+
+                    self.history_seed_force_refresh = True
+
+                    raise RuntimeError(
+                        "Insufficient historical indicator data"
+                    )
+
+                self.history_seed_ready = True
+
+
+            # RECHECK LIVE CANDLES AFTER HISTORY FETCH
+
+            live = sanitize(
+
+                self._completed_ws_frame(bar_end)
+            )
+
+            if not live.empty:
+
+                for stamp in live.index.difference(
+                    history.index
+                ):
+
+                    sources[stamp] = "WEBSOCKET"
+
+                history = sanitize(
+
+                    pd.concat([live, history])
+                )
+
+                retain(history, sources)
+
+
+            # FETCH ONLY MISSING CANDLE PERIODS
+
+            missing = expected.difference(history.index)
+
+            if len(missing):
+
+                logger.warning(
+
+                    "CANDLE GAP | %s missing | recovery %s through %s",
+
+                    len(missing),
+
+                    missing[0],
+
+                    missing[-1]
+                )
+
+                with self.lock:
+
+                    self.history_recovery_attempts += 1
+
+                fetched = sanitize(
+
+                    self.fetch_candles(
+
+                        C.EXCHANGE,
+
+                        C.NIFTY_TOKEN,
+
+                        C.INTERVAL,
+
+                        missing[0],
+
+                        missing[-1] + pd.Timedelta(minutes=4),
+
+                        refresh=True
+                    )
+                )
+
+                for stamp in fetched.index:
+
+                    sources[stamp] = "REST"
+
+                history = sanitize(
+
+                    pd.concat([history, fetched])
+                )
+
+                retain(history, sources)
+
+
+            # FINAL INDICATOR DATA VALIDATION
+
+            frame = history.loc[
+
+                history.index < bar_end
+
+            ].copy()
+
+            if len(frame) < self.HISTORY_MINIMUM:
+
+                raise RuntimeError(
+                    "Insufficient historical indicator data"
+                )
+
+            if last_open not in frame.index:
+
+                raise RuntimeError(
+                    "Latest completed candle unavailable"
+                )
+
+            if len(expected.difference(frame.index)):
+
+                raise RuntimeError(
+                    "Historical session candles missing"
+                )
+
+            with self.lock:
+
+                self.latest_candle_source = sources.get(
+
+                    last_open,
+
+                    "REST"
+                )
+
+            logger.warning(
+
+                "INDICATOR INPUT | candle=%s | source=%s | WS bars=%s",
+
+                bar_end,
+
+                self.latest_candle_source,
+
+                len(live)
+            )
+
+            return frame
+
+
+    # =====================================
+    # UPDATED DASHBOARD DIAGNOSTICS
+    # =====================================
+
+    def get_status(self):
+
+        status = super().get_status()
+
+        with self.lock:
+
+            status.update({
+
+                "latest_candle_source":
+                    self.latest_candle_source,
+
+                "verified_ws_candles":
+                    len(self.ws_closed_bars),
+
+                "historical_rest_attempts":
+                    self.history_rest_attempts,
+
+                "historical_recovery_attempts":
+                    self.history_recovery_attempts,
+
+                "historical_cooldown_seconds":
+                    round(
+                        max(
+                            0.0,
+                            self.history_rate_limit_until
+                            - time.monotonic()
+                        ),
+                        1
+                    ),
+
+                "recovery_requests":
+                    self.history_recovery_attempts
+            })
+
+        return status
+
+
+# =========================================
+# 42. ACTIVATE HYBRID ANGEL ONE ENGINE
+# =========================================
+
+AngelOnlyAPI = HybridAngelAPI
+
+AngelAPI = HybridAngelAPI
