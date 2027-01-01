@@ -517,7 +517,7 @@ p {
 
     <div class="muted">
         Verified completed 5-minute candle.
-        A 4/4 signal is not a confirmed paper entry.
+        A 3/3 signal is not a confirmed paper entry.
     </div>
 
     <p>
@@ -920,7 +920,7 @@ for (const side of ["ce", "pe"]) {
             BUY ${side.toUpperCase()}
 
             <span id="${side}_count">
-                -- / 4
+                -- / 3
             </span>
         </h2>
 
@@ -1035,7 +1035,7 @@ function updateSide(side, data, live) {
 
         set(
             side + "_count",
-            "-- / 4"
+            "-- / 3"
         );
 
         set(
@@ -1396,16 +1396,16 @@ function updateMonitor(m, d) {
     } else if (/Daily Profit Lock Activated/i.test(d.engine_message || "")) {
         reason = "Daily profit lock activated.";
     } else if (signal === "NO ENTRY SIGNAL") {
-        reason = "Waiting for all 4 conditions to match.";
+        reason = "Waiting for all 3 conditions to match.";
     } else if (sameCandle && ["FAILED", "SKIPPED", "HALTED"].includes(latestAttempt.status)) {
         reason = "Entry " + latestAttempt.status.toLowerCase() + ": "
             + (latestAttempt.reason || "Check execution details.");
     } else if (!timing.active) {
         reason = timing.label === "EXPIRED"
-            ? "4/4 signal matched, but the one-minute entry window for this candle has expired."
-            : "4/4 signal matched, but signal timing is not verified.";
+            ? "3/3 signal matched, but the one-minute entry window for this candle has expired."
+            : "3/3 signal matched, but signal timing is not verified.";
     } else {
-        reason = "4/4 signal matched. Awaiting engine execution checks.";
+        reason = "3/3 signal matched. Awaiting engine execution checks.";
     }
 
     set(

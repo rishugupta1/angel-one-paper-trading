@@ -368,10 +368,10 @@ def build_entry_monitor(signal, bar_end):
     pe_result = summarize(pe)
 
     if (
-        (ce_result["matched"] == 4)
+        (ce_result["matched"] == 3)
         != bool(signal["BUY_CE"])
         or
-        (pe_result["matched"] == 4)
+        (pe_result["matched"] == 3)
         != bool(signal["BUY_PE"])
     ):
 
@@ -4226,7 +4226,7 @@ class AngelOnlyAPI(AngelAPI):
 
             logger.warning(
 
-                "SIGNAL CHECKED | %s | CE=%s/4 | PE=%s/4",
+                "SIGNAL CHECKED | %s | CE=%s/3 | PE=%s/3",
 
                 bar_end,
 

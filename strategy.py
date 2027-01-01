@@ -1,5 +1,5 @@
 # =========================================
-# STRATEGY ENGINE - NIFTY OPTION BUYING
+# NIFTY OPTION BUYING - 3 CONDITION STRATEGY
 # =========================================
 
 import math
@@ -27,7 +27,7 @@ from config import (
 
 
 # =========================================
-# EMPTY CANDLE DATA
+# 01. EMPTY CANDLE DATA
 # =========================================
 
 def empty_candles():
@@ -47,14 +47,12 @@ def empty_candles():
 
 
 # =========================================
-# VERIFY CANDLES
+# 02. VALIDATE CANDLES
 # =========================================
 
 def valid_candles(df):
 
-    values = df[OHLC].to_numpy(
-        dtype=float
-    )
+    values = df[OHLC].to_numpy(dtype=float)
 
     valid = (
 
@@ -71,14 +69,13 @@ def valid_candles(df):
             df["high"]
             >= df[["open", "close"]].max(axis=1)
         )
-
     )
 
     return df.loc[valid].copy()
 
 
 # =========================================
-# EMA 9, 13, 50
+# 03. EMA 9, 13, 50
 # =========================================
 
 def calculate_ema(df):
@@ -104,7 +101,7 @@ def calculate_ema(df):
 
 
 # =========================================
-# SUPERTREND 7, 3
+# 04. SUPERTREND 7, 3
 # =========================================
 
 def calculate_supertrend(df):
@@ -123,9 +120,7 @@ def calculate_supertrend(df):
 
         [
             high - low,
-
             abs(high - prev_close),
-
             abs(low - prev_close)
         ],
 
@@ -133,25 +128,15 @@ def calculate_supertrend(df):
 
     ).max(axis=1)
 
-
     tr = true_range.to_numpy()
 
-    atr = np.full(
-        len(df),
-        np.nan
-    )
-
+    atr = np.full(len(df), np.nan)
 
     if len(df) >= ST_PERIOD:
 
-        atr[ST_PERIOD - 1] = (
-            tr[:ST_PERIOD].mean()
-        )
+        atr[ST_PERIOD - 1] = tr[:ST_PERIOD].mean()
 
-        for i in range(
-            ST_PERIOD,
-            len(df)
-        ):
+        for i in range(ST_PERIOD, len(df)):
 
             atr[i] = (
 
@@ -161,43 +146,21 @@ def calculate_supertrend(df):
 
             ) / ST_PERIOD
 
+    hl2 = ((high + low) / 2).to_numpy()
 
-    hl2 = (
-        (high + low) / 2
-    ).to_numpy()
+    basic_upper = hl2 + ST_MULTIPLIER * atr
 
-
-    basic_upper = (
-        hl2 + ST_MULTIPLIER * atr
-    )
-
-    basic_lower = (
-        hl2 - ST_MULTIPLIER * atr
-    )
-
+    basic_lower = hl2 - ST_MULTIPLIER * atr
 
     close_array = close.to_numpy()
 
-    final_upper = np.full(
-        len(df),
-        np.nan
-    )
+    final_upper = np.full(len(df), np.nan)
 
-    final_lower = np.full(
-        len(df),
-        np.nan
-    )
+    final_lower = np.full(len(df), np.nan)
 
-    st = np.full(
-        len(df),
-        np.nan
-    )
+    st = np.full(len(df), np.nan)
 
-
-    for i in range(
-        ST_PERIOD - 1,
-        len(df)
-    ):
+    for i in range(ST_PERIOD - 1, len(df)):
 
         if i == ST_PERIOD - 1:
 
@@ -209,25 +172,20 @@ def calculate_supertrend(df):
 
             continue
 
-
         final_upper[i] = (
 
             basic_upper[i]
 
             if (
 
-                basic_upper[i]
-                < final_upper[i - 1]
+                basic_upper[i] < final_upper[i - 1]
 
-                or close_array[i - 1]
-                > final_upper[i - 1]
+                or close_array[i - 1] > final_upper[i - 1]
 
             )
 
             else final_upper[i - 1]
-
         )
-
 
         final_lower[i] = (
 
@@ -235,18 +193,14 @@ def calculate_supertrend(df):
 
             if (
 
-                basic_lower[i]
-                > final_lower[i - 1]
+                basic_lower[i] > final_lower[i - 1]
 
-                or close_array[i - 1]
-                < final_lower[i - 1]
+                or close_array[i - 1] < final_lower[i - 1]
 
             )
 
             else final_lower[i - 1]
-
         )
-
 
         if st[i - 1] == final_upper[i - 1]:
 
@@ -257,7 +211,6 @@ def calculate_supertrend(df):
                 if close_array[i] <= final_upper[i]
 
                 else final_lower[i]
-
             )
 
         else:
@@ -269,9 +222,7 @@ def calculate_supertrend(df):
                 if close_array[i] >= final_lower[i]
 
                 else final_upper[i]
-
             )
-
 
     df["ATR"] = atr
 
@@ -281,14 +232,19 @@ def calculate_supertrend(df):
 
 
 # =========================================
-# PREVIOUS SESSION PIVOT POINTS
+# 05. PIVOT POINTS - DASHBOARD DISPLAY ONLY
 # =========================================
 
 def calculate_pivots(
+
     df,
+
     previous_high,
+
     previous_low,
+
     previous_close
+
 ):
 
     df = df.copy()
@@ -303,7 +259,6 @@ def calculate_pivots(
 
     ) / 3
 
-
     df["Pivot"] = pivot
 
     df["R1"] = 2 * pivot - previous_low
@@ -314,7 +269,7 @@ def calculate_pivots(
 
 
 # =========================================
-# CROSSOVER FUNCTIONS
+# 06. CROSSOVER FUNCTIONS
 # =========================================
 
 def crosses_above(a, b):
@@ -324,7 +279,6 @@ def crosses_above(a, b):
         (a > b)
 
         & (a.shift(1) <= b.shift(1))
-
     )
 
 
@@ -335,12 +289,11 @@ def crosses_below(a, b):
         (a < b)
 
         & (a.shift(1) >= b.shift(1))
-
     )
 
 
 # =========================================
-# ORIGINAL BUY AND EXIT SIGNALS
+# 07. ENTRY AND EXIT SIGNALS
 # =========================================
 
 def generate_signals(df):
@@ -349,14 +302,12 @@ def generate_signals(df):
 
 
     # =====================================
-    # BUY CE
+    # BUY CE - 3/3 CONDITIONS
     # =====================================
 
     df["BUY_CE"] = (
 
-        (df["close"] > df["R1"])
-
-        & (df["close"] > df["Supertrend"])
+        (df["close"] > df["Supertrend"])
 
         & (df["EMA9"] > df["EMA13"])
 
@@ -366,14 +317,12 @@ def generate_signals(df):
 
 
     # =====================================
-    # BUY PE
+    # BUY PE - 3/3 CONDITIONS
     # =====================================
 
     df["BUY_PE"] = (
 
-        (df["close"] < df["S1"])
-
-        & (df["close"] < df["Supertrend"])
+        (df["close"] < df["Supertrend"])
 
         & (df["EMA9"] < df["EMA13"])
 
@@ -383,7 +332,7 @@ def generate_signals(df):
 
 
     # =====================================
-    # CE EXIT
+    # ORIGINAL CE EXIT - UNCHANGED
     # =====================================
 
     ce_exit_st = crosses_below(
@@ -391,21 +340,18 @@ def generate_signals(df):
         df["close"],
 
         df["Supertrend"]
-
     )
-
 
     ce_exit_ema = crosses_below(
 
         df["EMA13"],
 
         df["EMA9"]
-
     )
 
 
     # =====================================
-    # PE EXIT
+    # ORIGINAL PE EXIT - UNCHANGED
     # =====================================
 
     pe_exit_st = crosses_above(
@@ -413,16 +359,13 @@ def generate_signals(df):
         df["close"],
 
         df["Supertrend"]
-
     )
-
 
     pe_exit_ema = crosses_above(
 
         df["EMA13"],
 
         df["EMA9"]
-
     )
 
 
@@ -432,31 +375,15 @@ def generate_signals(df):
 
     if EXIT_OPERATOR == "AND":
 
-        df["EXIT_CE"] = (
+        df["EXIT_CE"] = ce_exit_st & ce_exit_ema
 
-            ce_exit_st & ce_exit_ema
-
-        )
-
-        df["EXIT_PE"] = (
-
-            pe_exit_st & pe_exit_ema
-
-        )
+        df["EXIT_PE"] = pe_exit_st & pe_exit_ema
 
     elif EXIT_OPERATOR == "OR":
 
-        df["EXIT_CE"] = (
+        df["EXIT_CE"] = ce_exit_st | ce_exit_ema
 
-            ce_exit_st | ce_exit_ema
-
-        )
-
-        df["EXIT_PE"] = (
-
-            pe_exit_st | pe_exit_ema
-
-        )
+        df["EXIT_PE"] = pe_exit_st | pe_exit_ema
 
     else:
 
@@ -465,28 +392,27 @@ def generate_signals(df):
         )
 
 
-    # Signal becomes available at candle close
+    # Signal available only after candle close.
 
-    df.index = (
-
-        df.index
-
-        + pd.Timedelta(minutes=5)
-
-    )
+    df.index = df.index + pd.Timedelta(minutes=5)
 
     return df
 
 
 # =========================================
-# COMPLETE STRATEGY CALCULATION
+# 08. COMPLETE STRATEGY CALCULATION
 # =========================================
 
 def calculate_strategy(
+
     df,
+
     previous_high,
+
     previous_low,
+
     previous_close
+
 ):
 
     df = calculate_ema(df)
@@ -502,7 +428,6 @@ def calculate_strategy(
         previous_low,
 
         previous_close
-
     )
 
     df = generate_signals(df)
@@ -511,7 +436,7 @@ def calculate_strategy(
 
 
 # =========================================
-# ATM STRIKE SELECTION
+# 09. ATM STRIKE SELECTION
 # =========================================
 
 def get_atm_strike(spot_price):
@@ -519,16 +444,15 @@ def get_atm_strike(spot_price):
     return int(
 
         math.floor(
-
             spot_price / STRIKE_GAP + 0.5
+        )
 
-        ) * STRIKE_GAP
-
+        * STRIKE_GAP
     )
 
 
 # =========================================
-# ESTIMATED TRANSACTION CHARGES
+# 10. ESTIMATED TRANSACTION CHARGES
 # =========================================
 
 def estimated_fee(premium, quantity):
@@ -537,14 +461,12 @@ def estimated_fee(premium, quantity):
 
         BROKERAGE_PER_ORDER
 
-        + premium * quantity
-        * OTHER_COST_PCT / 100
-
+        + premium * quantity * OTHER_COST_PCT / 100
     )
 
 
 # =========================================
-# ORIGINAL PROFIT TRAILING
+# 11. PROFIT TRAILING
 # =========================================
 
 def get_locked_profit(peak_profit):
@@ -553,27 +475,18 @@ def get_locked_profit(peak_profit):
 
         return None
 
-
     steps = math.floor(
 
-        (
-            peak_profit - PROFIT_ACTIVATION
-        )
+        (peak_profit - PROFIT_ACTIVATION)
 
         / PROFIT_STEP
-
     )
 
+    return PROFIT_LOCK + steps * LOCK_STEP
 
-    return (
 
-        PROFIT_LOCK
-
-        + steps * LOCK_STEP
-
-    )
 # =========================================
-# LIVE ENTRY CONDITION MONITOR
+# 12. LIVE 3/3 ENTRY CONDITION MONITOR
 # =========================================
 
 def build_entry_monitor(signal, bar_end):
@@ -607,7 +520,6 @@ def build_entry_monitor(signal, bar_end):
             "reference": round(reference, 2),
 
             "matched": bool(matched)
-
         }
 
 
@@ -619,18 +531,6 @@ def build_entry_monitor(signal, bar_end):
 
         check(
 
-            "Close > R1",
-
-            signal["close"],
-
-            signal["R1"],
-
-            ">"
-
-        ),
-
-        check(
-
             "Close > Supertrend",
 
             signal["close"],
@@ -638,7 +538,6 @@ def build_entry_monitor(signal, bar_end):
             signal["Supertrend"],
 
             ">"
-
         ),
 
         check(
@@ -650,7 +549,6 @@ def build_entry_monitor(signal, bar_end):
             signal["EMA13"],
 
             ">"
-
         ),
 
         check(
@@ -662,7 +560,6 @@ def build_entry_monitor(signal, bar_end):
             signal["EMA50"],
 
             ">"
-
         )
 
     ]
@@ -676,18 +573,6 @@ def build_entry_monitor(signal, bar_end):
 
         check(
 
-            "Close < S1",
-
-            signal["close"],
-
-            signal["S1"],
-
-            "<"
-
-        ),
-
-        check(
-
             "Close < Supertrend",
 
             signal["close"],
@@ -695,7 +580,6 @@ def build_entry_monitor(signal, bar_end):
             signal["Supertrend"],
 
             "<"
-
         ),
 
         check(
@@ -707,7 +591,6 @@ def build_entry_monitor(signal, bar_end):
             signal["EMA13"],
 
             "<"
-
         ),
 
         check(
@@ -719,7 +602,6 @@ def build_entry_monitor(signal, bar_end):
             signal["EMA50"],
 
             "<"
-
         )
 
     ]
@@ -734,7 +616,6 @@ def build_entry_monitor(signal, bar_end):
         item["matched"]
 
         for item in ce_checks
-
     )
 
     pe_matched = sum(
@@ -742,12 +623,11 @@ def build_entry_monitor(signal, bar_end):
         item["matched"]
 
         for item in pe_checks
-
     )
 
 
     # =====================================
-    # FINAL SIGNAL STATUS
+    # FINAL ENTRY SIGNAL
     # =====================================
 
     if bool(signal["BUY_CE"]):
@@ -763,6 +643,10 @@ def build_entry_monitor(signal, bar_end):
         entry_signal = "NO ENTRY SIGNAL"
 
 
+    # =====================================
+    # DASHBOARD RESPONSE
+    # =====================================
+
     return {
 
         "ready": True,
@@ -775,24 +659,22 @@ def build_entry_monitor(signal, bar_end):
 
             "matched": ce_matched,
 
-            "not_matched": 4 - ce_matched,
+            "not_matched": len(ce_checks) - ce_matched,
 
-            "total": 4,
+            "total": len(ce_checks),
 
             "checks": ce_checks
-
         },
 
         "pe": {
 
             "matched": pe_matched,
 
-            "not_matched": 4 - pe_matched,
+            "not_matched": len(pe_checks) - pe_matched,
 
-            "total": 4,
+            "total": len(pe_checks),
 
             "checks": pe_checks
-
         },
 
         "indicators": {
@@ -806,13 +688,13 @@ def build_entry_monitor(signal, bar_end):
             "ema50": round(float(signal["EMA50"]), 2),
 
             "supertrend": round(
-                float(signal["Supertrend"]), 2
+                float(signal["Supertrend"]),
+                2
             ),
 
             "r1": round(float(signal["R1"]), 2),
 
             "s1": round(float(signal["S1"]), 2)
-
         }
 
     }

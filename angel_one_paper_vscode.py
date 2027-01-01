@@ -509,14 +509,14 @@ class PaperEngine:
 
         ce = (
 
-            monitor["ce"]["matched"] == 4
+            monitor["ce"]["matched"] == 3
 
             and bool(signal["BUY_CE"])
         )
 
         pe = (
 
-            monitor["pe"]["matched"] == 4
+            monitor["pe"]["matched"] == 3
 
             and bool(signal["BUY_PE"])
         )
