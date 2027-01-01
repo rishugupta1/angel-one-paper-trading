@@ -101,6 +101,7 @@ MAX_TRADES_PER_DAY = 2
 # =========================================
 # 07. PROFIT LOCK AND TRAILING
 # =========================================
+MAX_LOSS_PER_TRADE = 400
 
 PROFIT_ACTIVATION = 600
 
