@@ -1,6 +1,6 @@
 ﻿# ==========================================
 # ANGEL ONE PAPER TRADING ENGINE
-# FIXED STOP LOSS + PROFIT TRAILING
+# FIXED STOP LOSS + PER TRADE PROFIT TRAILING
 # ==========================================
 
 import copy
@@ -195,15 +195,19 @@ class MarketCalendar:
         now = now_ist()
 
         if now.year not in self.calendar:
+
             return "UPDATE MARKET HOLIDAYS"
 
         if not self.is_trading_day(now):
+
             return "MARKET CLOSED"
 
         if now.time() < clock(9, 15):
+
             return "WAITING FOR MARKET OPEN"
 
         if now.time() >= clock(15, 30):
+
             return "MARKET CLOSED"
 
         return "MARKET OPEN"
@@ -252,6 +256,7 @@ class PaperEngine:
             )
 
         self.storage = Storage()
+
         self.calendar = MarketCalendar()
 
         self.api = None
@@ -261,23 +266,29 @@ class PaperEngine:
         self.scheduler_running = False
 
         self.status = "Engine Ready"
+
         self.live_premium = None
 
         self.last_update = str(now_ist())
+
         self.last_heartbeat = self.last_update
 
         self.last_session = None
+
         self.halted_session = None
 
         self.session_attempts = 0
 
         self.last_entry_attempt = None
+
         self.last_entry_failure = None
 
         self.failed_entry_attempts = 0
+
         self.skipped_entry_attempts = 0
 
         self.lock = threading.RLock()
+
         self.stop_event = threading.Event()
 
 
@@ -303,9 +314,11 @@ class PaperEngine:
             previous_status = self.status
 
             self.status = str(status)
+
             self.live_premium = premium
 
             self.last_update = str(now_ist())
+
             self.last_heartbeat = self.last_update
 
         if previous_status != status:
@@ -406,11 +419,15 @@ class PaperEngine:
             attempt = self.last_entry_attempt
 
             if attempt is None:
+
                 return
 
             attempt.update(
+
                 status=status,
+
                 reason=reason,
+
                 finished_at=str(now_ist())
             )
 
@@ -433,9 +450,13 @@ class PaperEngine:
                 self.skipped_entry_attempts += 1
 
             logger.warning(
+
                 "ENTRY RESULT | %s | %s | %s",
+
                 status,
+
                 attempt["stage"],
+
                 reason
             )
 
@@ -478,7 +499,9 @@ class PaperEngine:
             and self.api.connected
 
             and self.api.is_fresh(
+
                 self.api.last_tick,
+
                 C.WS_GAP_SECONDS
             )
         )
@@ -503,8 +526,11 @@ class PaperEngine:
         paper = self.snapshot()
 
         if not self.entry_allowed(
+
             paper,
+
             bar_end,
+
             now_ist()
         ):
 
@@ -518,12 +544,16 @@ class PaperEngine:
         )
 
         ce = (
+
             monitor["ce"]["matched"] == 3
+
             and bool(signal["BUY_CE"])
         )
 
         pe = (
+
             monitor["pe"]["matched"] == 3
+
             and bool(signal["BUY_PE"])
         )
 
@@ -549,20 +579,26 @@ class PaperEngine:
         # GET FRESH OPTION PREMIUM
 
         self.entry_stage(
+
             "OPTION_PREMIUM",
+
             symbol=str(contract["symbol"])
         )
 
         premium = float(
 
             self.api.get_live_premium(
+
                 token,
+
                 not_before=bar_end
             )
         )
 
         self.entry_stage(
+
             "VALIDATE_PREMIUM",
+
             premium=premium
         )
 
@@ -583,7 +619,9 @@ class PaperEngine:
         ):
 
             return (
+
                 "Entry window or eligibility no longer valid",
+
                 None
             )
 
@@ -608,7 +646,7 @@ class PaperEngine:
 
         paper["cash"] -= required
 
-        # CREATE PAPER POSITION
+        # CREATE NEW INDEPENDENT PAPER POSITION
 
         paper["position"] = {
 
@@ -634,7 +672,9 @@ class PaperEngine:
 
             "entry_fee": entry_fee,
 
-            "investment": investment
+            "investment": investment,
+
+            "peak_trade_profit": 0.0
         }
 
         paper["trades_today"] += 1
@@ -686,41 +726,53 @@ class PaperEngine:
         quantity = position["quantity"]
 
         exit_price = max(
+
             0.0,
+
             premium - C.SLIPPAGE_POINTS
         )
 
         exit_fee = estimated_fee(
+
             exit_price,
+
             quantity
         )
 
         gross_pnl = (
+
             exit_price - position["entry_price"]
+
         ) * quantity
 
         charges = (
+
             position["entry_fee"] + exit_fee
         )
 
         net_pnl = gross_pnl - charges
 
         paper["cash"] += (
+
             exit_price * quantity - exit_fee
         )
 
         paper["daily_gross"] += gross_pnl
 
         paper["peak_daily_profit"] = max(
+
             paper["peak_daily_profit"],
+
             paper["daily_gross"]
         )
+
+        exit_time = now_ist()
 
         paper["closed_trades"].append({
 
             **position,
 
-            "exit_time": str(now_ist()),
+            "exit_time": str(exit_time),
 
             "exit_price": round(exit_price, 2),
 
@@ -733,29 +785,22 @@ class PaperEngine:
             "exit_reason": reason
         })
 
+        # CLOSE EXISTING POSITION
+
         paper["position"] = None
 
         paper["pending_trail_exit"] = False
 
         paper["exit_request"] = None
 
-        locked = get_locked_profit(
-            paper["peak_daily_profit"]
+        # PROFIT TRAILING DOES NOT STOP DAILY TRADING
+        # PRESERVE ANY EXISTING INDEPENDENT HALT
+        # PREVENT SAME CANDLE RE-ENTRY
+
+        paper["last_bar"] = str(
+
+            exit_time.floor("5min")
         )
-
-        if (
-
-            reason == "PROFIT_TRAILING"
-
-            or (
-
-                locked is not None
-
-                and paper["daily_gross"] <= locked
-            )
-        ):
-
-            paper["stop_for_day"] = True
 
         self.commit(paper)
 
@@ -768,7 +813,7 @@ class PaperEngine:
 
 
     # ======================================
-    # 12. PROFIT TRAILING
+    # 12. INDIVIDUAL TRADE PROFIT TRAILING
     # ======================================
 
     def update_profit_trailing(self, premium):
@@ -788,10 +833,16 @@ class PaperEngine:
 
             return
 
+        # CALCULATE CURRENT EXIT PRICE
+
         exit_price = max(
+
             0.0,
+
             premium - C.SLIPPAGE_POINTS
         )
+
+        # CURRENT TRADE RUNNING GROSS PROFIT
 
         running_pnl = (
 
@@ -799,38 +850,61 @@ class PaperEngine:
 
         ) * position["quantity"]
 
-        daily_pnl = (
+        old_trade_peak = float(
 
-            paper["daily_gross"]
+            position.get(
 
-            + running_pnl
+                "peak_trade_profit",
+
+                0.0
+            )
         )
 
-        old_peak = paper["peak_daily_profit"]
+        old_daily_peak = paper["peak_daily_profit"]
 
         old_pending = paper["pending_trail_exit"]
 
-        paper["peak_daily_profit"] = max(
-            old_peak,
-            daily_pnl
+        # UPDATE CURRENT TRADE PEAK
+
+        position["peak_trade_profit"] = max(
+
+            old_trade_peak,
+
+            running_pnl
         )
 
+        # DAILY PEAK FOR REPORTING ONLY
+
+        paper["peak_daily_profit"] = max(
+
+            old_daily_peak,
+
+            paper["daily_gross"] + running_pnl
+        )
+
+        # CURRENT TRADE PROFIT LOCK
+
         locked = get_locked_profit(
-            paper["peak_daily_profit"]
+
+            position["peak_trade_profit"]
         )
 
         if (
 
             locked is not None
 
-            and daily_pnl <= locked
+            and running_pnl <= locked
         ):
 
             paper["pending_trail_exit"] = True
 
+        # SAVE UPDATED TRAILING STATE
+
         if (
 
-            old_peak != paper["peak_daily_profit"]
+            old_trade_peak != position["peak_trade_profit"]
+
+            or old_daily_peak != paper["peak_daily_profit"]
 
             or old_pending != paper["pending_trail_exit"]
         ):
@@ -851,6 +925,7 @@ class PaperEngine:
         with self.storage.engine_lock():
 
             wallet = self.storage.initialize_wallet(
+
                 str(now_ist().date())
             )
 
@@ -908,8 +983,11 @@ class PaperEngine:
                 except Exception as exc:
 
                     raise EngineHalt(
+
                         "WebSocket cleanup failed. "
+
                         "Manual review required."
+
                     ) from exc
 
 
@@ -995,9 +1073,12 @@ class PaperEngine:
         premium = float(
 
             self.api.get_live_premium(
+
                 position["token"]
             )
         )
+
+        # EXECUTE EXISTING EXIT REQUEST
 
         if reason is not None:
 
@@ -1020,18 +1101,22 @@ class PaperEngine:
             )
 
         # ==================================
-        # FIXED STOP LOSS - NET RUPEES
+        # FIXED NET STOP LOSS
         # ==================================
 
         quantity = position["quantity"]
 
         exit_price = max(
+
             0.0,
+
             premium - C.SLIPPAGE_POINTS
         )
 
         exit_fee = estimated_fee(
+
             exit_price,
+
             quantity
         )
 
@@ -1047,7 +1132,7 @@ class PaperEngine:
             - exit_fee
         )
 
-        # CONFIG BASED FIXED SL
+        # STOP LOSS FROM CONFIG.PY
 
         if (
 
@@ -1071,14 +1156,18 @@ class PaperEngine:
             return (
 
                 self.paper_sell(
+
                     premium,
+
                     "STOP_LOSS"
                 ),
 
                 None
             )
 
-        # EXISTING PROFIT TRAILING
+        # ==================================
+        # INDIVIDUAL TRADE PROFIT TRAILING
+        # ==================================
 
         self.update_profit_trailing(premium)
 
@@ -1086,9 +1175,14 @@ class PaperEngine:
 
             return (
 
-                "Profit Trailing Exit Scheduled",
+                self.paper_sell(
 
-                premium
+                    premium,
+
+                    "PROFIT_TRAILING"
+                ),
+
+                None
             )
 
         return (
@@ -1145,7 +1239,9 @@ class PaperEngine:
                 if self.snapshot()["position"] is not None:
 
                     self.publish(
+
                         "WARNING: Market closed with "
+
                         "unresolved paper position"
                     )
 
@@ -1213,13 +1309,15 @@ class PaperEngine:
                 and self.api.connected
 
                 and self.api.is_fresh(
+
                     self.api.last_tick,
+
                     C.WS_GAP_SECONDS
                 )
             ):
 
-                # CHECK OPEN POSITION BEFORE
-                # HISTORICAL API REQUEST
+                # CHECK EXISTING POSITION BEFORE
+                # HISTORICAL DATA REQUEST
 
                 if self.snapshot()["position"] is not None:
 
@@ -1227,20 +1325,21 @@ class PaperEngine:
 
                         risk_status, risk_premium = (
                             self.manage_position(
+
                                 None,
+
                                 bar_end
                             )
                         )
 
                         self.publish(
+
                             risk_status,
+
                             risk_premium
                         )
 
                         if self.snapshot()["position"] is None:
-
-                            # PREVENT IMMEDIATE RE-ENTRY
-                            # AFTER A RISK EXIT
 
                             self.mark_bar(bar_end)
 
@@ -1272,7 +1371,9 @@ class PaperEngine:
                     )
 
                     build_entry_monitor(
+
                         candidate,
+
                         bar_end
                     )
 
@@ -1296,7 +1397,9 @@ class PaperEngine:
                     )
 
                     logger.warning(
+
                         "%s",
+
                         signal_message
                     )
 
@@ -1359,7 +1462,9 @@ class PaperEngine:
 
                     status, premium = (
                         self.manage_position(
+
                             current_signal,
+
                             bar_end
                         )
                     )
@@ -1383,9 +1488,7 @@ class PaperEngine:
 
             elif paper["stop_for_day"]:
 
-                status = (
-                    "Daily Profit Lock Activated"
-                )
+                status = "Daily Profit Lock Activated"
 
             elif (
 
@@ -1430,8 +1533,11 @@ class PaperEngine:
                 current_signal is not None
 
                 and self.entry_allowed(
+
                     paper,
+
                     bar_end,
+
                     now
                 )
 
@@ -1458,7 +1564,9 @@ class PaperEngine:
                 else:
 
                     self.begin_entry(
+
                         current_signal,
+
                         bar_end
                     )
 
@@ -1466,7 +1574,9 @@ class PaperEngine:
 
                         status, premium = (
                             self.paper_buy(
+
                                 current_signal,
+
                                 bar_end
                             )
                         )
@@ -1474,14 +1584,18 @@ class PaperEngine:
                         if status.startswith("PAPER BUY "):
 
                             self.finish_entry(
+
                                 "EXECUTED",
+
                                 status
                             )
 
                         else:
 
                             self.finish_entry(
+
                                 "SKIPPED",
+
                                 status
                             )
 
@@ -1490,7 +1604,9 @@ class PaperEngine:
                     except EngineHalt as exc:
 
                         self.finish_entry(
+
                             "HALTED",
+
                             diagnostic_error(exc)
                         )
 
@@ -1501,7 +1617,9 @@ class PaperEngine:
                         detail = diagnostic_error(exc)
 
                         self.finish_entry(
+
                             "FAILED",
+
                             detail
                         )
 
@@ -1519,10 +1637,12 @@ class PaperEngine:
                             + SIGNAL_RETRY_SECONDS
                         )
 
-            # UPDATE LIVE DASHBOARD
+            # UPDATE DASHBOARD
 
             self.publish(
+
                 status,
+
                 premium
             )
 
@@ -1579,7 +1699,7 @@ class PaperEngine:
 
                         self.skipped_entry_attempts = 0
 
-                # ENGINE SAFETY HALT
+                # SAFETY HALT CHECK
 
                 if self.halted_session == session_date:
 
@@ -1591,7 +1711,7 @@ class PaperEngine:
 
                     continue
 
-                # MARKET CALENDAR VALIDATION
+                # VERIFY MARKET CALENDAR
 
                 try:
 
@@ -1622,7 +1742,7 @@ class PaperEngine:
 
                     continue
 
-                # DAILY STARTUP
+                # DAILY STARTUP AT 09:00
 
                 if now.time() < clock(9, 0):
 
@@ -1646,7 +1766,7 @@ class PaperEngine:
 
                     continue
 
-                # LOAD WALLET
+                # LOAD EXISTING WALLET
 
                 try:
 
@@ -1677,7 +1797,9 @@ class PaperEngine:
                 ):
 
                     self.publish(
+
                         "Previous Session Position Unresolved "
+
                         "- Manual Review Required"
                     )
 
@@ -1702,7 +1824,7 @@ class PaperEngine:
 
                     continue
 
-                # START SESSION
+                # START ANGEL ONE SESSION
 
                 self.session_attempts += 1
 
@@ -1841,7 +1963,7 @@ class PaperEngine:
 
         position = paper["position"]
 
-        # P&L CALCULATIONS
+        # TOTAL CLOSED P&L
 
         total_pnl = sum(
 
@@ -1849,6 +1971,8 @@ class PaperEngine:
 
             for t in trades
         )
+
+        # TODAY CLOSED P&L
 
         daily_pnl = sum(
 
@@ -1859,12 +1983,16 @@ class PaperEngine:
             if t["date"] == today
         )
 
+        # WINNING TRADES
+
         wins = sum(
 
             float(t["net_pnl"]) > 0
 
             for t in trades
         )
+
+        # LOSING TRADES
 
         losses = sum(
 
@@ -1884,7 +2012,7 @@ class PaperEngine:
 
         running_pnl = None
 
-        # LIVE POSITION P&L
+        # LIVE RUNNING POSITION P&L
 
         if (
 
@@ -1910,12 +2038,16 @@ class PaperEngine:
             quantity = position["quantity"]
 
             exit_price = max(
+
                 0.0,
+
                 premium - C.SLIPPAGE_POINTS
             )
 
             fee = estimated_fee(
+
                 exit_price,
+
                 quantity
             )
 
@@ -2014,8 +2146,11 @@ class PaperEngine:
             "heartbeat_age_seconds": round(
 
                 (
+
                     now_ist()
+
                     - pd.Timestamp(heartbeat)
+
                 ).total_seconds(),
 
                 2
@@ -2082,10 +2217,12 @@ class PaperEngine:
             "max_trades":
                 C.MAX_TRADES_PER_DAY,
 
-            # FIXED STOP LOSS STATUS
+            # FIXED STOP LOSS
 
             "max_loss_per_trade":
                 self.max_loss_per_trade,
+
+            # CUMULATIVE DAILY PEAK FOR REPORTING
 
             "peak_daily_profit":
 
@@ -2094,11 +2231,45 @@ class PaperEngine:
                     2
                 ),
 
+            # INDIVIDUAL TRADE PEAK
+
+            "peak_trade_profit":
+
+                round(
+
+                    float(
+
+                        position.get(
+                            "peak_trade_profit",
+                            0.0
+                        )
+                    ),
+
+                    2
+                )
+
+                if position is not None
+
+                else 0.0,
+
+            # INDIVIDUAL TRADE PROFIT LOCK
+
             "locked_profit":
 
                 get_locked_profit(
-                    paper["peak_daily_profit"]
-                ),
+
+                    float(
+
+                        position.get(
+                            "peak_trade_profit",
+                            0.0
+                        )
+                    )
+                )
+
+                if position is not None
+
+                else None,
 
             "position": position,
 
@@ -2123,8 +2294,11 @@ if __name__ == "__main__":
         level=logging.INFO,
 
         format=(
+
             "%(asctime)s | "
+
             "%(levelname)s | "
+
             "%(message)s"
         )
     )
@@ -2134,8 +2308,11 @@ if __name__ == "__main__":
     try:
 
         print(
+
             "ANGEL ONE PAPER TRADING | "
+
             "Virtual Capital:",
+
             C.PAPER_CAPITAL
         )
 
