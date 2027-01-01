@@ -579,8 +579,7 @@ p {
                     <th>EMA 13</th>
                     <th>EMA 50</th>
                     <th>Supertrend</th>
-                    <th>R1</th>
-                    <th>S1</th>
+                    
                 </tr>
 
             </thead>
@@ -593,8 +592,7 @@ p {
                     <td id="ind_ema13">--</td>
                     <td id="ind_ema50">--</td>
                     <td id="ind_supertrend">--</td>
-                    <td id="ind_r1">--</td>
-                    <td id="ind_s1">--</td>
+                  
                 </tr>
 
             </tbody>
@@ -1267,34 +1265,19 @@ function updateMonitor(m, d) {
 
 
     for (const key of [
-
-        "close",
-
-        "ema9",
-
-        "ema13",
-
-        "ema50",
-
-        "supertrend",
-
-        "r1",
-
-        "s1"
-
-    ]) {
-
-        set(
-
-            "ind_" + key,
-
-            number(
-                ready ? m.indicators?.[key] : null
-            )
-
-        );
-
-    }
+    "close",
+    "ema9",
+    "ema13",
+    "ema50",
+    "supertrend"
+]) {
+    set(
+        "ind_" + key,
+        number(
+            ready ? m.indicators?.[key] : null
+        )
+    );
+}
 
 
     const signal = m.signal || "NO ENTRY SIGNAL";
